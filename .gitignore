@@ -1,0 +1,16 @@
+data/
+node_modules/
+dist/
+__pycache__/
+*.py[cod]
+*.sqlite*
+*.db
+*.key
+.env
+.env.*
+*.log
+*.cbz
+*.cbr
+*.cb7
+*.cbt
+*.pdf
