@@ -33,4 +33,3 @@ For private LAN access set the listen address and allowed subnet explicitly. The
 Optional metadata credentials are stored in the ignored `data/comicvine.key`, `data/comicvine.backup.key` and GCD token file; they are never part of the repository. A compatible local GCD metadata index, if supplied, lives at `data/gcd-local-index.sqlite3`. GCD metadata is CC BY-SA 4.0. See [Grand Comics Database](https://www.comics.org/).
 
 No comic files, private metadata databases, credentials, or download history are included in this repository.
-

@@ -13,6 +13,7 @@ import new_series
 import gcd_provider
 import gcd_local
 import source_releases
+import library_health
 BASE=pathlib.Path(__file__).resolve().parent
 DATA=BASE/'data'; DATA.mkdir(mode=0o700,exist_ok=True)
 CONFIG_FILE=DATA/'server-config.json'
@@ -379,7 +380,7 @@ def match_and_add_release(page):
 
 def follow_existing_series(pub,series):
     if not pub or not series:raise ValueError('Select a series')
-    if new_series.tracked_entry(pub,series):return {'followed':True}
+    if new_series.tracked_entry(pub,series):return {'followed':new_series.set_followed(pub,series,True)}
     with db() as c:r=c.execute('SELECT file_count,start_year FROM series_stats WHERE publisher=? AND series=?',(pub,series)).fetchone()
     if not r or not r['file_count']:raise ValueError('Series not in the library')
     if r['start_year'] is None:raise ValueError('Series start year is not verified')
@@ -950,6 +951,7 @@ downloads.FILE_HANDLER=file_into_series
 def missing_context(pub,series,num,origin='manual'):
     if not pub or not series or not comicvine.number(num):raise ValueError('Select a numbered issue')
     tracked=new_series.tracked_entry(pub,series)
+    if origin=='automatic' and not new_series.is_followed(pub,series):return None,None,{'state':'unmatched','message':'Series unfollowed'}
     if origin=='automatic' and tracked and not tracked['backfill']:
         gaps=follow_recent_gaps(tracked)
     else:
@@ -1022,7 +1024,12 @@ def queue_issue(pub,series,num,origin='manual'):
             job=downloads.lookup_failure(name or f'{series} #{num}',target,result['state'],result.get('message','Direct source unavailable'),origin)
             return {'state':result['state'],'message':job['error'],'job':job},200
         target['year']=name.rsplit('(',1)[-1][:4]
-        return downloads.enqueue(result['direct'],name,auto_format=True,target=target,origin=origin),201
+        try:return downloads.enqueue(result['direct'],name,auto_format=True,target=target,origin=origin),201
+        except ValueError as exc:
+            if str(exc)!='Download queue is full':raise
+            # Preserve manual intent in the existing durable queue; do not change concurrency.
+            new_series.bulk_add(pub,series,[num],origin=origin);BULK_WAKE.set()
+            return {'state':'queued','queued':True,'message':'Waiting for space in the transfer queue.'},202
 def auto_issue_due(pub,series,num,now):
     check=new_series.source_check(pub,series,num)
     if check and check['state']!='matched':return False
@@ -1046,7 +1053,7 @@ def auto_download_pass():
         if result.get('state')!='matched' or result.get('unknown_local') or result.get('unknown_catalog'):
             new_series.auto_next(vid,86400);continue
         due=[i['number'] for i in result['missing'] if released_issue(i) and (item['backfill'] or str(i.get('store_date') or i.get('date'))>item['followed_on']) and auto_issue_due(pub,series,i['number'],now)]
-        if due:
+        if due and new_series.is_followed(pub,series):
             new_series.bulk_add(pub,series,due,origin='automatic');BULK_WAKE.set()
         new_series.auto_next(vid,86400)
 def auto_download_loop():
@@ -1088,13 +1095,18 @@ def bulk_download_pass():
     worked=False
     for pending in new_series.bulk_pending():
         pub,series,num=(pending[k] for k in ('publisher','series','number'))
-        if sum(j['status'] in ('queued','downloading','filing') for j in downloads.list_jobs())>=20:return worked
+        if sum(j['status'] in ('queued','downloading','filing') for j in downloads.list_jobs())>=downloads.QUEUE_CAPACITY:return worked
         if getcomics.pause_until()>time.time():return worked
         if any(same_target(j,pub,series,num) and j['status'] in ('queued','downloading','filing','complete') for j in downloads.list_jobs()):
             new_series.bulk_set(pub,series,num,'submitted');worked=True;continue
         new_series.bulk_set(pub,series,num,'checking')
         try:
-            check_issue_source(pub,series,num,origin='lookup') if pending['origin']=='lookup' else queue_issue(pub,series,num,origin=pending['origin'])
+            if pending['origin']=='lookup':
+                check_issue_source(pub,series,num,origin='lookup')
+            else:
+                result,status=queue_issue(pub,series,num,origin=pending['origin'])
+                if status==202 and result.get('state')=='queued':
+                    new_series.bulk_set(pub,series,num,'pending');return worked
             if getcomics.pause_until()>time.time():
                 new_series.bulk_set(pub,series,num,'pending');return worked
             new_series.bulk_set(pub,series,num,'submitted');worked=True
@@ -1119,7 +1131,7 @@ def download_status(pub=None,series=None):
     jobs=downloads.list_jobs()
     now=time.time();pause=getcomics.pause_until()
     if pause>now:waiting_reason=getcomics.pause_message()
-    elif sum(j['status'] in ('queued','downloading','filing') for j in jobs)>=20:waiting_reason='Waiting for space in the transfer queue.'
+    elif sum(j['status'] in ('queued','downloading','filing') for j in jobs)>=downloads.QUEUE_CAPACITY:waiting_reason='Waiting for space in the transfer queue.'
     else:waiting_reason='Queued for GetComics source search.'
     if pub is not None and series is not None:jobs=[j for j in jobs if same_target(j,pub,series)]
     for item in new_series.bulk_status(pub,series):
@@ -1263,7 +1275,78 @@ def series_overview(pub,series):
             if num not in checks or checks[num]['checked_at']<job['created']:
                 checks[num]={'number':num,'state':job['status'],'checked_at':job['created'],'message':job.get('error')}
     ordered=sorted(numbered.values(),key=lambda x:float(x['number']))+sorted(extras,key=lambda x:x['title'].casefold())
-    return {'publisher':pub,'series':series,'year':stat['start_year'] if stat else tracked['start_year'],'cover_id':stat['cover_id'] if stat else '', 'cover_url':tracked.get('cover') if tracked else None,'file_count':len(local),'local_numbered':sum(bool(x['files']) for x in numbered.values()),'metadata':{k:v for k,v in r.items() if k!='missing'},'issues':ordered,'checks':list(checks.values()),'follows':bool(tracked)}
+    return {'publisher':pub,'series':series,'year':stat['start_year'] if stat else tracked['start_year'],'cover_id':stat['cover_id'] if stat else '', 'cover_url':tracked.get('cover') if tracked else None,'file_count':len(local),'local_numbered':sum(bool(x['files']) for x in numbered.values()),'metadata':{k:v for k,v in r.items() if k!='missing'},'issues':ordered,'checks':list(checks.values()),'follows':new_series.is_followed(pub,series)}
+
+HISTORY_VISIBILITY=DATA/'download-history-visibility.json'
+HISTORY_VISIBILITY_LOCK=threading.Lock()
+def history_visibility():
+    try:
+        d=json.loads(HISTORY_VISIBILITY.read_text())
+        return {'cleared_at':float(d.get('cleared_at') or 0),'failed_cleared_at':float(d.get('failed_cleared_at') or 0)}
+    except (OSError,ValueError,TypeError,AttributeError):return {'cleared_at':0,'failed_cleared_at':0}
+def clear_history_view(kind='filed'):
+    if kind not in ('filed','failed'):raise ValueError('Invalid history category')
+    with HISTORY_VISIBILITY_LOCK:
+        state=history_visibility()
+        state['failed_cleared_at' if kind=='failed' else 'cleared_at']=time.time()
+        with tempfile.NamedTemporaryFile('w',dir=DATA,delete=False) as f:
+            json.dump(state,f);f.flush();os.fsync(f.fileno());p=f.name
+        os.replace(p,HISTORY_VISIBILITY)
+    return state
+
+def completion_list(term='',sort='closest',page=1):
+    # Only coverage with the current index signature is eligible. Never infer issue counts from filenames.
+    clauses=["v.catalog>0","v.missing>0","v.owned>=0","v.owned+v.missing=v.catalog","v.state IN ('missing','unchecked')"]
+    params=[int(time.time())]
+    if term:
+        clauses.append("(instr(lower(s.series),lower(?))>0 OR instr(lower(s.publisher),lower(?))>0)")
+        params.extend([term,term])
+    where=' WHERE '+' AND '.join(clauses)
+    source="series_stats s JOIN cov.coverage v ON v.publisher=s.publisher AND v.series=s.series AND v.signature=s.signature AND v.expires>?"
+    ordering={'closest':'1.0*v.owned/v.catalog DESC,v.missing ASC','missing':'v.missing DESC','newest':'s.start_year DESC'}.get(sort,'1.0*v.owned/v.catalog DESC,v.missing ASC')
+    limit=24
+    with db() as c:
+        c.execute('ATTACH DATABASE ? AS cov',('file:'+str(COVERAGE_DB)+'?mode=ro',))
+        total=c.execute('SELECT count(*) FROM '+source+where,params).fetchone()[0]
+        pages=max(1,(total+limit-1)//limit)
+        page=max(1,min(page,pages))
+        rows=c.execute("SELECT s.publisher,s.series,s.cover_id id,s.start_year year,v.owned,v.missing,v.catalog,v.state FROM "+source+where+" ORDER BY "+ordering+",s.series COLLATE NOCASE,s.publisher LIMIT ? OFFSET ?",params+[limit,(page-1)*limit]).fetchall()
+    return dict(items=[dict(r) for r in rows],total=total,page=page,pages=pages,limit=limit)
+
+def completion_detail(pub,series):
+    # Read local indexes and cached metadata only; never launch a lookup or transfer.
+    if not pub or not series:raise ValueError('Select a series')
+    with db() as c:
+        stat=c.execute('SELECT cover_id,start_year FROM series_stats WHERE publisher=? AND series=?',(pub,series)).fetchone()
+        local=[dict(r) for r in c.execute('SELECT id,publisher,series,title,year,format FROM comics WHERE publisher=? AND series=?',(pub,series))]
+    if not stat:raise KeyError()
+    r=series_gap_result(pub,series,local,cached_only=True)
+    result={'publisher':pub,'series':series,'id':stat['cover_id'],'year':stat['start_year'],'state':r.get('state'),'issues':[]}
+    if r.get('state')!='matched' or not r.get('catalog_total'):
+        return result
+    owned=set(r.get('owned_numbers') or [])
+    aliases=r.get('number_aliases') or {}
+    files={}
+    for f in local:
+        ident=comicvine.identity(f,{})
+        if ident:
+            num=aliases.get(ident[3],ident[3])
+            if num in owned:files.setdefault(num,[]).append(f)
+    issues={i['number']:{'number':i['number'],'title':i.get('title') or '', 'date':i.get('store_date') or i.get('date'),'files':[],'owned':False} for i in r['missing']}
+    for number in owned:
+        if number in issues:continue
+        ff=files.get(number,[])
+        issues[number]={'number':number,'title':ff[0]['title'] if ff else '', 'date':None,'files':ff,'owned':True}
+    jobs={}
+    for j in download_status(pub,series):
+        target=j.get('target') or {}
+        number=aliases.get(target.get('number'),target.get('number'))
+        if number and number not in jobs:
+            jobs[number]={k:j.get(k) for k in ('status','received','total','filed','error')}
+    for number,i in issues.items():
+        if number in jobs:i['job']=jobs[number]
+    result.update(owned=r['owned'],catalog=r['catalog_total'],missing=len(r['missing']),partial=bool(r.get('unknown_local') or r.get('unknown_catalog')),issues=sorted(issues.values(),key=lambda i:float(i['number'])))
+    return result
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,format,*args):
@@ -1288,6 +1371,11 @@ class Handler(BaseHTTPRequestHandler):
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<=8192:return self.j({'error':'Invalid request'},400)
             d=json.loads(self.rfile.read(n))
+            if self.path=='/api/health/rescan':
+                try:return self.j(library_health.rescan(),202)
+                except ValueError as e:return self.j({'error':str(e)},422)
+            if self.path=='/api/following/unfollow':
+                return self.j({'followed':new_series.set_followed(str(d.get('publisher',''))[:300],str(d.get('series',''))[:400],False)})
             if self.path=='/api/following':
                 try:return self.j(follow_existing_series(str(d.get('publisher',''))[:300],str(d.get('series',''))[:400]),201)
                 except ValueError as e:return self.j({'error':str(e)},422)
@@ -1297,6 +1385,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/new-series/add':
                 try:return self.j(register_new_series(d.get('id')),201)
                 except ValueError as e:return self.j({'error':str(e)},422)
+            if self.path=='/api/downloads/history/clear':
+                try:return self.j(clear_history_view(d.get('kind','filed')))
+                except ValueError as e:return self.j({'error':str(e)},400)
             if self.path=='/api/downloads':return self.j(downloads.enqueue(d.get('url'),d.get('filename')),201)
             if self.path=='/api/source-releases/match-add':
                 try:return self.j(match_and_add_release(str(d.get('page',''))[:500]),201)
@@ -1311,7 +1402,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:return self.j(queue_series_batch(str(d.get('publisher',''))[:300],str(d.get('series',''))[:400],check_only=self.path=='/api/sources/series'),202)
                 except ValueError as e:return self.j({'error':str(e)},422)
             if self.path=='/api/downloads/getcomics':
-                result,status=queue_issue(str(d.get('publisher',''))[:300],str(d.get('series',''))[:400],str(d.get('number',''))[:16])
+                try:result,status=queue_issue(str(d.get('publisher',''))[:300],str(d.get('series',''))[:400],str(d.get('number',''))[:16])
+                except ValueError as e:return self.j({'error':str(e)[:180]},422)
                 return self.j(result,status)
 
             m=re.fullmatch(r'/api/downloads/([a-f0-9]{32})/cancel',self.path)
@@ -1328,9 +1420,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.j({'error':'Local network access only'},403)
             u=urllib.parse.urlsplit(self.path);q=urllib.parse.parse_qs(u.query);path=u.path
             def get(k,default=''):return q.get(k,[default])[0]
+            if path=='/api/downloads/queue':return self.j(downloads.queue_usage())
             if path=='/api/downloads':
                 pub,series=get('publisher')[:300],get('series')[:400]
-                return self.j({'jobs':download_status(pub,series),'checks':new_series.source_checks(pub,series)} if pub and series else {'jobs':download_status()})
+                return self.j({'jobs':download_status(pub,series),'checks':new_series.source_checks(pub,series)} if pub and series else {'jobs':download_status(),'history_cleared_at':history_visibility()['cleared_at'],'failed_history_cleared_at':history_visibility()['failed_cleared_at']})
+            if path=='/api/completion':return self.j(completion_list(get('q')[:160],get('sort'),max(1,int(get('page','1')))))
+            if path=='/api/completion/detail':return self.j(completion_detail(get('publisher')[:300],get('series')[:400]))
             if path=='/api/series/overview':return self.j(series_overview(get('publisher')[:300],get('series')[:400]))
             if path=='/api/following':return self.j({'items':following_summary()})
             if path=='/api/settings':return self.j(new_series.settings())
@@ -1350,6 +1445,7 @@ class Handler(BaseHTTPRequestHandler):
                     pubs=[dict(r) for r in c.execute('SELECT publisher AS name,count(*) AS count FROM comics GROUP BY publisher ORDER BY publisher COLLATE NOCASE')]
                     years=[dict(r) for r in c.execute('SELECT year,count(*) AS count FROM comics GROUP BY year ORDER BY year DESC')]
                 return self.j({'publishers':pubs,'years':years})
+            if path=='/api/health':return self.j(library_health.overview(get('kind','errors'),get('publisher')[:300],get('q')[:160],max(1,int(get('page','1')))))
             if path=='/api/insights':
                 with db() as c:
                     stats=dict(c.execute("SELECT count(*) total,count(DISTINCT CASE WHEN publisher NOT IN ('Extras','Doubles') THEN publisher END) publisher_count,count(year) known_year,min(year) oldest_year,max(year) newest_year FROM comics").fetchone())

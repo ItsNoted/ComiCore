@@ -4,6 +4,7 @@ BASE=pathlib.Path(__file__).resolve().parent
 DATA=BASE/'data'; OUT=DATA/'downloads'; OUT.mkdir(mode=0o700,exist_ok=True)
 HISTORY=DATA/'downloads.json'
 LIMIT=2*1024**3
+QUEUE_CAPACITY=50
 LOCK=threading.RLock(); Q=queue.Queue()
 JOBS={}
 FILE_HANDLER=None
@@ -24,6 +25,9 @@ def public(j):
     return {k:v for k,v in j.items() if k!='url'}
 def list_jobs():
     with LOCK:return [public(j) for j in sorted(JOBS.values(),key=lambda x:x['created'],reverse=True)]
+def queue_usage():
+    with LOCK:
+        return {'used':sum(j['status'] in ('queued','downloading','filing') for j in JOBS.values()),'capacity':QUEUE_CAPACITY}
 def parse(url):
     if not isinstance(url,str) or len(url)>4096 or any(ord(c)<32 for c in url):raise ValueError('Invalid direct URL')
     u=urllib.parse.urlsplit(url)
@@ -51,7 +55,7 @@ def enqueue(url,filename,auto_format=False,target=None,origin="manual"):
         raise ValueError('Enter a comic filename ending in CBZ, CBR, CB7, CBT or PDF')
     if (OUT/filename).exists():raise ValueError('That filename already exists')
     with LOCK:
-        if sum(j['status'] in ('queued','downloading','filing') for j in JOBS.values())>=20:raise ValueError('Download queue is full')
+        if sum(j['status'] in ('queued','downloading','filing') for j in JOBS.values())>=QUEUE_CAPACITY:raise ValueError('Download queue is full')
         if any(j['filename']==filename and j['status'] in ('queued','downloading','filing') for j in JOBS.values()):raise ValueError('File already queued')
         if target and any(j.get('target') and all(j['target'].get(k)==target.get(k) for k in ('publisher','series','number')) and (j['status'] in ('queued','downloading','filing') or (j['status']=='complete' and not j.get('filed'))) for j in JOBS.values()):raise ValueError('Issue already queued or held for filing')
         ident=uuid.uuid4().hex;j=dict(id=ident,filename=filename,url=url,status='queued',received=0,total=None,created=time.time(),finished=None,error=None,auto_format=bool(auto_format),target=target,filed=False,origin=origin)
@@ -156,7 +160,10 @@ def worker():
                 try:
                     if not FILE_HANDLER:raise ValueError('Automatic filing unavailable')
                     filed=FILE_HANDLER(dest,j['target'])
-                    with LOCK:j.update(status='complete',finished=time.time(),filed=True,filename=pathlib.Path(filed).name,location=str(filed),error=None);persist()
+                    with LOCK:
+                        j.update(status='complete',finished=time.time(),filed=True,filename=pathlib.Path(filed).name,location=str(filed),error=None)
+                        if j.get('origin')=='automatic':j.update(ntfy_status='pending',ntfy_next=0)
+                        persist()
                 except Exception as e:
                     with LOCK:j.update(status='complete',finished=time.time(),filed=False,error='Downloaded; filing held: '+(str(e)[:140] if isinstance(e,ValueError) else 'could not verify or index file'),location=str(dest));persist()
         except InterruptedError:pass
@@ -174,5 +181,41 @@ def worker():
             with LOCK:
                 if j['status'] not in ('queued','downloading'):j.pop('url',None);persist()
             Q.task_done()
+def automatic_notification_due(j,now):
+    return j.get('origin')=='automatic' and j.get('status')=='complete' and j.get('filed') is True and j.get('ntfy_status')=='pending' and j.get('ntfy_next',0)<=now
+
+def send_automatic_notification(j):
+    target=j.get('target') or {}
+    text=f"{target.get('series') or j.get('filename')} #{target.get('number') or '?'}"
+    # The owner-designated ntfy topic; never include local paths, credentials or download URLs.
+    body=(text+" filed successfully.").encode('utf-8')
+    c=http.client.HTTPSConnection('push.urls.lol',timeout=8)
+    try:
+        c.request('POST','/Alerts',body=body,headers={'Title':'Comicore: automatic download','Content-Type':'text/plain; charset=utf-8','Tags':'books','Priority':'default'})
+        r=c.getresponse();r.read(2048)
+        if not 200<=r.status<300:raise OSError('ntfy HTTP '+str(r.status))
+    finally:c.close()
+
+def notification_worker():
+    while True:
+        try:
+            with LOCK:
+                pending=[dict(j) for j in JOBS.values() if automatic_notification_due(j,time.time())]
+            for j in pending:
+                try:
+                    send_automatic_notification(j)
+                    with LOCK:
+                        JOBS[j['id']].update(ntfy_status='sent',ntfy_sent=time.time())
+                        persist()
+                except (OSError,http.client.HTTPException):
+                    with LOCK:
+                        JOBS[j['id']].update(ntfy_next=time.time()+300)
+                        persist()
+        except Exception:
+            # A notification problem must never stop the download worker.
+            pass
+        time.sleep(3)
+
 threading.Thread(target=worker,daemon=True).start()
+threading.Thread(target=notification_worker,daemon=True,name='ntfy-auto-download').start()
 

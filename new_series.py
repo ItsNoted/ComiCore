@@ -16,6 +16,7 @@ def conn():
     c.executescript("""CREATE TABLE IF NOT EXISTS feed(id INTEGER PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS added(id INTEGER PRIMARY KEY,publisher TEXT NOT NULL,series TEXT NOT NULL,value TEXT NOT NULL,UNIQUE(publisher,series));
         CREATE TABLE IF NOT EXISTS gcd_added(id INTEGER PRIMARY KEY,publisher TEXT NOT NULL,series TEXT NOT NULL,value TEXT NOT NULL,followed_on TEXT NOT NULL,backfill INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL,UNIQUE(publisher,series));
+        CREATE TABLE IF NOT EXISTS unfollowed(publisher TEXT NOT NULL,series TEXT NOT NULL,PRIMARY KEY(publisher,series));
         CREATE TABLE IF NOT EXISTS series_recent(publisher TEXT NOT NULL,series TEXT NOT NULL,added_at REAL NOT NULL,PRIMARY KEY(publisher,series));
         CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS auto_volume(id INTEGER PRIMARY KEY,next_at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS bulk_requests(publisher TEXT NOT NULL,series TEXT NOT NULL,number TEXT NOT NULL,requested REAL NOT NULL,status TEXT NOT NULL,message TEXT,PRIMARY KEY(publisher,series,number));CREATE TABLE IF NOT EXISTS source_checks(publisher TEXT NOT NULL,series TEXT NOT NULL,number TEXT NOT NULL,state TEXT NOT NULL,checked_at REAL NOT NULL,message TEXT,page TEXT,direct TEXT,filename TEXT,PRIMARY KEY(publisher,series,number));""")
@@ -132,9 +133,9 @@ def folder_name(v):
 def auto_candidates(now,limit=8):
     # Join only the explicitly added register, never the full discovery feed.
     with conn() as c:
-        rows=c.execute('SELECT a.* FROM added a LEFT JOIN auto_volume x ON x.id=a.id WHERE COALESCE(x.next_at,0)<=? ORDER BY COALESCE(x.next_at,0),a.id LIMIT ?',(now,limit))
+        rows=c.execute('SELECT a.* FROM added a LEFT JOIN auto_volume x ON x.id=a.id WHERE COALESCE(x.next_at,0)<=? AND NOT EXISTS(SELECT 1 FROM unfollowed u WHERE u.publisher=a.publisher AND u.series=a.series) ORDER BY COALESCE(x.next_at,0),a.id LIMIT ?',(now,limit))
         values=[dict(r)|{'value':json.loads(r['value'])} for r in rows]
-        local=[gcd_row(r) for r in c.execute('SELECT * FROM gcd_added WHERE next_at<=? ORDER BY next_at,id LIMIT ?',(now,limit))]
+        local=[gcd_row(r) for r in c.execute('SELECT * FROM gcd_added a WHERE next_at<=? AND NOT EXISTS(SELECT 1 FROM unfollowed u WHERE u.publisher=a.publisher AND u.series=a.series) ORDER BY next_at,id LIMIT ?',(now,limit))]
         return local+values
 def auto_next(id,seconds):
     with conn() as c:
@@ -162,9 +163,9 @@ def bulk_status(pub=None,series=None):
 
 def following():
     with conn() as c:
-        rows=c.execute('SELECT a.*,x.next_at FROM added a LEFT JOIN auto_volume x ON x.id=a.id ORDER BY a.series COLLATE NOCASE')
+        rows=c.execute('SELECT a.*,x.next_at FROM added a LEFT JOIN auto_volume x ON x.id=a.id WHERE NOT EXISTS(SELECT 1 FROM unfollowed u WHERE u.publisher=a.publisher AND u.series=a.series) ORDER BY a.series COLLATE NOCASE')
         values=[dict(id=r['id'],publisher=r['publisher'],series=r['series'],title=json.loads(r['value'])['title'],year=json.loads(r['value'])['start_year'],followed_on=r['followed_on'],next_at=r['next_at'],backfill=bool(r['backfill'])) for r in rows]
-        values.extend(dict(id='gcd:'+str(r['id']),publisher=r['publisher'],series=r['series'],title=json.loads(r['value'])['title'],year=json.loads(r['value'])['start_year'],followed_on=r['followed_on'],next_at=r['next_at'],backfill=bool(r['backfill'])) for r in c.execute('SELECT * FROM gcd_added'))
+        values.extend(dict(id='gcd:'+str(r['id']),publisher=r['publisher'],series=r['series'],title=json.loads(r['value'])['title'],year=json.loads(r['value'])['start_year'],followed_on=r['followed_on'],next_at=r['next_at'],backfill=bool(r['backfill'])) for r in c.execute('SELECT * FROM gcd_added a WHERE NOT EXISTS(SELECT 1 FROM unfollowed u WHERE u.publisher=a.publisher AND u.series=a.series)'))
         return values
 def tracked_entry(pub,series):
     with conn() as c:
@@ -172,6 +173,26 @@ def tracked_entry(pub,series):
         if row:return dict(row)|{'value':json.loads(row['value'])}
         row=c.execute('SELECT * FROM gcd_added WHERE publisher=? AND series=?',(pub,series)).fetchone()
         return gcd_row(row) if row else None
+
+def is_followed(pub,series):
+    if not tracked_entry(pub,series):return False
+    with conn() as c:return not bool(c.execute('SELECT 1 FROM unfollowed WHERE publisher=? AND series=?',(pub,series)).fetchone())
+def set_followed(pub,series,enabled):
+    item=tracked_entry(pub,series)
+    if not item:return False
+    with conn() as c:
+        if enabled:
+            if not c.execute('DELETE FROM unfollowed WHERE publisher=? AND series=?',(pub,series)).rowcount:return True
+            next_at=int(time.time())+86400
+            if item['value'].get('gcd_id'):
+                c.execute('UPDATE gcd_added SET followed_on=?,backfill=0,next_at=? WHERE publisher=? AND series=?',(dt.date.today().isoformat(),next_at,pub,series))
+            else:
+                c.execute('UPDATE added SET followed_on=?,backfill=0 WHERE publisher=? AND series=?',(dt.date.today().isoformat(),pub,series))
+                c.execute('INSERT OR REPLACE INTO auto_volume VALUES (?,?)',(item['id'],next_at))
+        else:
+            c.execute('INSERT OR IGNORE INTO unfollowed VALUES (?,?)',(pub,series))
+            c.execute("DELETE FROM bulk_requests WHERE publisher=? AND series=? AND origin='automatic' AND status IN ('pending','checking')",(pub,series))
+    return enabled
 
 def source_check(pub,series,num):
     with conn() as c:

@@ -77,7 +77,7 @@ def gaps(pub,series,rows,canonical=None,c=None):
         if declared>len(data):unknown+=declared-len(data)
         missing=[{'number':n,'title':r['title'] or '', 'date':valid_date(r['key_date']), 'store_date':valid_date(r['on_sale_date']) if not r['on_sale_uncertain'] else None,'source_url':'https://www.comics.org/issue/'+str(r['id'])+'/'} for n,r in catalog.items() if n not in have]
         missing.sort(key=lambda x:float(x['number']))
-        return {'state':'matched','provider':SOURCE,'snapshot':SNAPSHOT,'volume':title,'year':year,'catalog_total':len(catalog),'owned':len(have),'unknown_local':unknown_local,'unknown_catalog':unknown,'missing':missing,'canonical_count':expected or None,'gcd_ids':ids,'number_aliases':aliases,'expires':int(time.time())+86400}
+        return {'state':'matched','provider':SOURCE,'snapshot':SNAPSHOT,'volume':title,'year':year,'catalog_total':len(catalog),'owned':len(have),'owned_numbers':sorted(have,key=float),'unknown_local':unknown_local,'unknown_catalog':unknown,'missing':missing,'canonical_count':expected or None,'gcd_ids':ids,'number_aliases':aliases,'expires':int(time.time())+86400}
     finally:
         if own:c.close()
 
@@ -169,4 +169,4 @@ def registered_gaps(value,rows,recent=None):
             if n in catalog:have.add(n)
             else:unknown+=1
         missing=sorted((i for num,i in catalog.items() if num not in have),key=lambda i:float(i['number']))
-        return {'state':'matched','provider':SOURCE,'snapshot':SNAPSHOT,'volume':v['name'],'year':v['year'],'catalog_total':len(catalog),'owned':len(have),'unknown_local':unknown,'unknown_catalog':int(v['current'] or bool(release)),'number_aliases':aliases,'missing':missing,'expires':int(time.time())+86400}
+        return {'state':'matched','provider':SOURCE,'snapshot':SNAPSHOT,'volume':v['name'],'year':v['year'],'catalog_total':len(catalog),'owned':len(have),'owned_numbers':sorted(have,key=float),'unknown_local':unknown,'unknown_catalog':int(v['current'] or bool(release)),'number_aliases':aliases,'missing':missing,'expires':int(time.time())+86400}

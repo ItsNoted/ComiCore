@@ -158,7 +158,7 @@ def gaps(volume,rows,cached_only=False):
     if expected:unknown_catalog+=abs(expected-len(catalog))
     missing=[dict(number=num,title=x.get('title') or '',date=x.get('key_date'),store_date=x.get('on_sale_date'),source='GCD') for num,x in catalog.items() if num not in have]
     missing.sort(key=lambda i:float(i['number']))
-    return dict(state='matched',provider='Grand Comics Database',volume=volume['name'],year=volume['start_year'],catalog_total=len(catalog),owned=len(have&set(catalog)),unknown_local=unknown,unknown_catalog=unknown_catalog,number_aliases=aliases,missing=missing,expires=int(time.time())+86400,canonical_count=expected)
+    return dict(state='matched',provider='Grand Comics Database',volume=volume['name'],year=volume['start_year'],catalog_total=len(catalog),owned=len(have&set(catalog)),owned_numbers=sorted(have&set(catalog),key=float),unknown_local=unknown,unknown_catalog=unknown_catalog,number_aliases=aliases,missing=missing,expires=int(time.time())+86400,canonical_count=expected)
 
 
 def recent_by_gcd_id(era,followed_on):

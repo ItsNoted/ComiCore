@@ -249,7 +249,7 @@ def series_gaps(rows,cached_only=False,volume=None):
             if n not in have:missing.append({'number':n,'title':str(i.get('name') or '')[:200],'date':i.get('cover_date'),'store_date':i.get('store_date'),'source_url':source_url(i.get('site_detail_url'),i['id'])})
         missing.sort(key=lambda i:float(i['number']))
         with connection() as c:expires=c.execute("SELECT expires FROM cached WHERE kind='series-issues' AND key=?",(str(vid),)).fetchone()
-        return {'expires':expires[0] if expires else int(time.time()),'state':'matched','volume':str(v.get('name') or s),'year':v.get('start_year'),'catalog_total':len(catalog),'owned':len(have&catalog),'unknown_local':unknown,'unknown_catalog':unknown_catalog,'missing':missing}
+        return {'expires':expires[0] if expires else int(time.time()),'state':'matched','volume':str(v.get('name') or s),'year':v.get('start_year'),'catalog_total':len(catalog),'owned':len(have&catalog),'owned_numbers':sorted(have&catalog,key=float),'unknown_local':unknown,'unknown_catalog':unknown_catalog,'missing':missing}
     except (Temporary,OSError,sqlite3.Error,ValueError,KeyError,TypeError):return {'state':'temporary'}
     finally:
         if not cached_only:LOCK.release()
