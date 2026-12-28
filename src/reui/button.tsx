@@ -1,4 +1,5 @@
 import * as React from "react"
+import { Button as MantineButton } from "@mantine/core"
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "./cn"
 import { Slot } from "radix-ui"
@@ -43,10 +44,12 @@ function Button({
   VariantProps<typeof buttonVariants> & {
     asChild?: boolean
   }) {
-  const Comp = asChild ? Slot.Root : "button"
+  const Comp = asChild ? Slot.Root : MantineButton
+  const mantineProps = asChild ? {} : {variant:variant==='default'?'filled':variant==='secondary'?'light':variant==='ghost'||variant==='link'?'subtle':variant==='outline'?'outline':'filled',color:variant==='destructive'?'red':variant==='ghost'||variant==='outline'?'gray':'gold',size:size==='default'?'sm':size==='xs'?'xs':size==='lg'?'lg':'sm'}
 
   return (
     <Comp
+      {...mantineProps}
       data-slot="button"
       data-variant={variant}
       data-size={size}

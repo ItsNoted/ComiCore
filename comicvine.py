@@ -9,7 +9,12 @@ KEY=DATA/'comicvine.key'
 BACKUP_KEY=DATA/'comicvine.backup.key'
 CACHE=DATA/'comicvine.sqlite3'
 ORIGIN='https://comicvine.gamespot.com/api/'
-HOUR_LIMIT=60
+# Keep an aggregate rolling budget below the 200-per-resource limit
+# documented by other Comic Vine clients. Never rotate keys to bypass limits.
+HOUR_LIMIT=180
+MIN_REQUEST_INTERVAL=1.0
+PACE_LOCK=threading.Lock()
+LAST_REQUEST_START=0.0
 LOCK=threading.Lock()
 class Temporary(Exception):pass
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -44,6 +49,12 @@ def request(endpoint,params,publisher_name=None):
     if not path.is_file():raise Temporary('Comic Vine key missing for this publisher')
     key=path.read_text().strip()
     if not re.fullmatch(r'[A-Za-z0-9]{24,100}',key):raise Temporary('Comic Vine key invalid')
+    global LAST_REQUEST_START
+    # Every network request shares pacing, including background and manual work.
+    with PACE_LOCK:
+        wait=MIN_REQUEST_INTERVAL-(time.monotonic()-LAST_REQUEST_START)
+        if wait>0:time.sleep(wait)
+        LAST_REQUEST_START=time.monotonic()
     now=int(time.time())
     with connection() as c:
         c.execute('BEGIN IMMEDIATE')
@@ -67,7 +78,17 @@ def request(endpoint,params,publisher_name=None):
         return d
     except urllib.error.HTTPError as e:
         if e.code==401:cache_put('provider','auth-'+scope,True,3600)
-        elif e.code in (403,429,503):cache_put('provider','pause',True,1800 if e.code==429 else 300)
+        elif e.code in (403,429,503):
+            pause=1800 if e.code==429 else 300
+            retry=e.headers.get('Retry-After') if e.headers else None
+            if retry:
+                try:pause=max(pause,int(retry))
+                except ValueError:
+                    try:
+                        import email.utils
+                        pause=max(pause,int(email.utils.parsedate_to_datetime(retry).timestamp()-time.time()))
+                    except (ValueError,TypeError,OverflowError):pass
+            cache_put('provider','pause',True,pause)
         raise Temporary('Comic Vine unavailable') from None
     except (urllib.error.URLError,TimeoutError,OSError,ValueError):
         raise Temporary('Comic Vine unavailable') from None

@@ -1,4 +1,5 @@
 import * as React from "react"
+import { Card as MantineCard } from "@mantine/core"
 import { cn } from "./cn"
 
 function Card({
@@ -7,7 +8,7 @@ function Card({
   ...props
 }: React.ComponentProps<"div"> & { size?: "default" | "sm" }) {
   return (
-    <div
+    <MantineCard withBorder shadow="none"
       data-slot="card"
       data-size={size}
       className={cn("cn-card group/card flex flex-col", className)}

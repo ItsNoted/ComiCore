@@ -23,7 +23,7 @@ def setting(name,default):
 ROOT=pathlib.Path(setting('root','/comics')).resolve()
 DB=DATA/'archive.sqlite3'; COVERS=DATA/'covers'; COVERS.mkdir(mode=0o700,exist_ok=True)
 DIST=BASE/'dist'; COVERAGE_DB=DATA/'series-coverage.sqlite3'
-SCAN_STATE={'state':'starting','current':None,'next_at':None}; SCAN_BACKGROUND_LIMIT=42; SCAN_INTERVAL=90
+SCAN_STATE={'state':'starting','current':None,'next_at':None}; SCAN_BACKGROUND_LIMIT=comicvine.HOUR_LIMIT; SCAN_INTERVAL=5
 SCAN_WHERE="s.file_count>0 AND lower(s.publisher) NOT IN ('extras','doubles','unknown','unorganized','#dubs','#unorganized')"
 HOST=str(setting('host','127.0.0.1')); PORT=int(setting('port',18872))
 EXT={'.cbz','.cbr','.cb7','.cbt','.pdf'}; IMAGES={'.jpg','.jpeg','.png','.webp','.gif','.bmp','.avif'}
@@ -630,7 +630,13 @@ def make_index():
                 rows.append((ident,rel,publisher,series,title,year_for(title,series),suffix[1:].upper()))
                 if len(rows)>=4096:flush()
         flush()
-        if errors or not total:raise RuntimeError('Incomplete library scan; keeping prior index')
+        if errors:raise RuntimeError('Incomplete library scan; keeping prior index')
+        if not total and DB.exists():
+            # A brand-new empty library is valid; never replace a populated
+            # index with an empty scan if a storage mount has disappeared.
+            with sqlite3.connect('file:'+str(DB)+'?mode=ro',uri=True,timeout=3) as prior:
+                if prior.execute('SELECT 1 FROM comics LIMIT 1').fetchone():
+                    raise RuntimeError('Incomplete library scan; keeping prior index')
         c.executescript("""INSERT INTO search(rowid,title,series,publisher) SELECT rowid,title,series,publisher FROM comics;
           CREATE INDEX comic_pub_year ON comics(publisher,year DESC,title COLLATE NOCASE,id);
           CREATE INDEX comic_year ON comics(year DESC,title COLLATE NOCASE,id);

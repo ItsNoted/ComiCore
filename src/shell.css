@@ -1,0 +1,179 @@
+.comicore-app{--app-shell-border-color:var(--border)}.comicore-sidebar{background:#161719;border-right:1px solid #2c2e32;box-shadow:0 0 18px #0002}.comicore-brand-row{height:46px;padding:0 7px}.comicore-shell-brand{font-size:25px!important;font-weight:750!important;letter-spacing:-.055em;color:var(--foreground);text-decoration:none;line-height:1.1}.comicore-sidebar-items{padding:0 1px}.comicore-nav-label{padding:0 12px 5px;color:#898b93;letter-spacing:.06em;text-transform:uppercase;font-size:10px!important}.comicore-nav-link{border-radius:8px;font-size:13px;font-weight:600;min-height:42px;padding:10px 12px;color:#b7b8bd;overflow:hidden}.comicore-nav-link:hover{background:#25272b;color:var(--foreground)}.comicore-nav-link[data-active]{background:#e6b87316;color:#e6b873}.comicore-nav-link[data-active]:hover{background:#e6b87322}.comicore-collapsed .comicore-sidebar .comicore-nav-link{display:flex;justify-content:center;padding:10px 0}.comicore-collapsed .comicore-sidebar .mantine-NavLink-section{margin:0}.comicore-collapsed .comicore-sidebar .mantine-NavLink-body{display:none}.comicore-app .title-row{gap:12px;align-items:center;justify-content:space-between;min-height:34px}.comicore-app .title-row h1{display:none}.comicore-app .library-shell{max-width:1800px;padding:0 30px 28px}.comicore-app .library-header{background:#111213f5;padding:15px 0 13px;backdrop-filter:blur(10px)}.comicore-app .library-header:has(.title-row:only-child):not(:has(.archive-count)){padding:0;border:0}.comicore-app .library-header:has(.title-row:only-child):not(:has(.archive-count)) .title-row{display:none}.comicore-app .result-row h2{font-size:24px;letter-spacing:-.04em;font-weight:700}.comicore-app .result-row{margin-top:22px}.comicore-app .comic-grid{gap:18px 15px}.comicore-app .comic-card{box-shadow:0 6px 14px #0003!important;border-color:#303237}.comicore-app .comic-card:hover{box-shadow:0 8px 20px #0005!important;border-color:#bc965f}.comicore-app .comic-copy{min-height:99px}.comicore-app .comic-title{font-size:14px!important}.comicore-app .archive-count{font-size:12px;margin-left:auto}.comicore-app .title-row:has(.archive-count){margin-bottom:9px}.comicore-mobile-bar{padding:12px 14px;border-bottom:1px solid var(--border);background:#161719;min-height:57px}.comicore-app .library-header{z-index:20}.mantine-Drawer-content{background:#18191b}.comicore-app .library-shell .result-row h2{white-space:normal}.comicore-app input:not([type=checkbox]):not([type=radio]){max-width:100%}@media(max-width:990px){.comicore-app .library-shell{padding:0 17px 25px}}@media(max-width:750px){.comicore-app .library-shell{padding:0 12px 20px}.comicore-app .result-row h2{font-size:21px}.comicore-app .comic-grid{gap:12px 10px}.comicore-app .comic-title{font-size:12px!important}.comicore-app .comic-copy{min-height:0}.comicore-app .library-header{padding-top:9px}.comicore-app .title-row{min-height:20px}.comicore-app input:not([type=checkbox]):not([type=radio]),.mantine-Drawer-content input{font-size:16px!important}}
+
+.cn-button .mantine-Button-label{display:flex;align-items:center;justify-content:center;gap:6px;overflow:visible;line-height:inherit}.cn-button .mantine-Button-inner{overflow:visible}.cn-button[data-variant=default]{color:#21170b}.cn-button[data-variant=ghost],.cn-button[data-variant=outline]{color:var(--foreground)}
+
+/* Match MediaCore's charcoal shell and subtle top-centered gradient, in orange. */
+.comicore-app .mantine-AppShell-main {
+  /* Contain the first child's top margin so the page gradient starts at y=0. */
+  display: flow-root;
+  background: radial-gradient(ellipse 70% 520px at 55% 0, rgba(230,116,34,.19), transparent 72%), #1b1d20;
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+  min-height: 100dvh;
+}
+.comicore-app .library-header {
+  background: transparent;
+}
+.comicore-shell-brand, .comicore-brand {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+}
+.comicore-glyphs {
+  display:block;
+  width: 141px;
+  height:auto;
+  max-width:100%;
+  overflow:visible;
+}
+@media(max-width: 767px) {
+  .comicore-app .mantine-AppShell-main {
+    background: radial-gradient(ellipse 100% 620px at 50% 0, rgba(230,116,34,.17), transparent 78%), #1b1d20;
+    background-attachment: scroll;
+  }
+  .comicore-glyphs { width: 120px; }
+}
+@media(max-width:350px) {
+  .comicore-glyphs { width: 106px; }
+}
+
+/* Three connected, compact overview metrics, matching MediaCore's card layout. */
+.comicore-overview-stats {
+  margin: 17px 0 12px;
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  border:1px solid #343238;
+  border-radius:9px;
+  background:#222326;
+  overflow:hidden;
+}
+.comicore-overview-stat {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  min-width:0;
+  padding:16px 20px;
+  gap:12px;
+  text-align:left;
+  border:0;
+  border-right:1px solid #353438;
+  background:none;
+  color:var(--foreground);
+  cursor:pointer;
+  font:inherit;
+}
+.comicore-overview-stat:last-child { border-right:0; }
+.comicore-overview-stat:hover { background:#2a292b; }
+.comicore-overview-stat:focus-visible { outline:2px solid #ff9b43;outline-offset:-3px; }
+.comicore-overview-stat.metric-orange { --metric-color:#ff9b43; }
+.comicore-overview-stat.metric-amber { --metric-color:#edbf78; }
+.comicore-overview-stat.metric-teal { --metric-color:#61d8c0; }
+.comicore-stat-copy { display:flex;min-width:0;flex-direction:column;gap:4px; }
+.comicore-stat-label { display:flex;align-items:center;gap:6px;font-size:14px;font-weight:650; }
+.comicore-stat-dot { display:inline-block;width:6px;height:6px;border-radius:50%;background:#9b6c59;flex-shrink:0; }
+.comicore-stat-dot.online { background:#5dcc89; }
+.comicore-stat-copy strong { font-size:clamp(20px,2.3vw,29px);line-height:1.05;letter-spacing:-.045em;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap; }
+.comicore-stat-copy small { color:var(--muted-foreground);font-size:11px;line-height:1.2; }
+.comicore-stat-icon { display:flex;align-items:center;gap:6px;flex-shrink:0;color:var(--metric-color); }
+.comicore-stat-icon>svg:first-child { width:46px;height:46px;padding:10px;border:1px solid color-mix(in srgb,var(--metric-color) 25%,transparent);border-radius:8px;background:color-mix(in srgb,var(--metric-color) 10%,transparent); }
+.comicore-stat-chevron { color:var(--muted-foreground); }
+#comicore-all-series { scroll-margin-top:140px; }
+@media(max-width: 1050px) { .comicore-overview-stat {padding:13px 10px;gap:7px}.comicore-stat-icon>svg:first-child{width:36px;height:36px;padding:7px}.comicore-stat-chevron{display:none} }
+@media(max-width: 767px) {
+  .comicore-overview-stats { margin:14px 0 10px; }
+  .comicore-overview-stat { padding:10px 8px;gap:6px;flex-direction:column;align-items:flex-start; }
+  .comicore-stat-icon { order:-1; }
+  .comicore-stat-icon>svg:first-child { width:29px;height:29px;padding:5px; }
+  .comicore-stat-label { font-size:12px;gap:4px; }
+  .comicore-stat-copy strong {font-size:clamp(16px,4.7vw,22px);line-height:1.1;white-space:normal;overflow-wrap:anywhere; }
+  .comicore-stat-copy small {font-size:10px;white-space:normal;}
+}
+
+.comicore-app .library-header .title-row:not(:has(.archive-count)) { display:none; }
+
+/* Mobile browse controls mirror MediaCore's compact search plus expandable Filters. */
+.comicore-filter-toggle { display:none!important; }
+@media (max-width:750px) {
+  .comicore-app .filters {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    align-items:center;
+    gap:8px;
+  }
+  .comicore-app .search-box {
+    grid-column:1;
+    grid-row:1;
+    min-width:0;
+    max-width:none!important;
+    width:100%;
+  }
+  .comicore-app .comicore-filter-toggle {
+    grid-column:2;
+    grid-row:1;
+    display:inline-flex!important;
+    min-height:40px;
+    height:40px;
+    padding:0 10px!important;
+    gap:6px;
+    white-space:nowrap;
+    font-size:13px;
+  }
+  .comicore-app .filter-row { grid-column:1/-1; }
+  .comicore-app .filters:not(.filters-expanded) .filter-row { display:none!important; }
+}
+
+/* A single uninterrupted page gradient when at rest; only tint the sticky
+   controls when content actually scrolls behind them. */
+.comicore-app .comicore-browse-header {
+  background: transparent;
+  border-bottom-color: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.comicore-app .comicore-browse-header.is-stuck {
+  background: rgba(27,29,32,.94);
+  border-bottom-color: var(--border);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+/* Solid dark surfaces keep controls distinct against the orange page gradient. */
+.comicore-app .comicore-browse-header .search-box,
+.comicore-app .comicore-browse-header .filter-select,
+.comicore-app .comicore-browse-header .comicore-filter-toggle {
+  background: #141518 !important;
+  border: 1px solid #404147 !important;
+  box-shadow: none;
+}
+.comicore-app .comicore-browse-header .search-box input {
+  background: transparent !important;
+}
+.comicore-app .comicore-browse-header .filter-select:hover,
+.comicore-app .comicore-browse-header .comicore-filter-toggle:hover {
+  background: #1b1c20 !important;
+  border-color: #55565c !important;
+}
+.comicore-app .comicore-browse-header .search-box:focus-within,
+.comicore-app .comicore-browse-header .filter-select:focus-visible,
+.comicore-app .comicore-browse-header .comicore-filter-toggle:focus-visible,
+.comicore-app .comicore-browse-header .comicore-filter-toggle[aria-expanded="true"],
+.comicore-app .comicore-browse-header .filter-select[data-state="open"] {
+  border-color: #bd8145 !important;
+}
+.filter-menu {
+  background: #17181b !important;
+  border-color: #404147 !important;
+}
+
+/* Tighten the desktop home overview without changing mobile or series pages. */
+@media (min-width: 751px) {
+  .comicore-app .library-shell > .comicore-overview-stats {
+    margin-bottom: 6px;
+  }
+  .comicore-app .comicore-overview-stats + .comicore-browse-header {
+    padding-block: 6px 5px;
+  }
+  .comicore-app .library-shell:has(> .comicore-overview-stats) > #comicore-all-series {
+    margin-block: 8px 8px;
+  }
+}

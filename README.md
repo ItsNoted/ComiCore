@@ -1,6 +1,6 @@
 # Comics
 
-A self-hosted comic library browser, reader, metadata index, and download manager for a trusted private network. Browse by series, publisher and year; follow ongoing series; review availability and download history. The interface uses React and ReUI.
+A self-hosted comic library browser, reader, metadata index, and download manager for a trusted private network. Browse by series, publisher and year; follow ongoing series; review availability and download history. The interface uses React and Mantine, with compatibility components for existing reader controls.
 
 ## Run locally
 
