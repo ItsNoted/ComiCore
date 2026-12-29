@@ -215,6 +215,53 @@ def match(row,meta):
 
 
 
+def volume_resolution_key(pub,series):
+    return publisher(pub)+':'+norm(series)
+
+def resolve_owned_volume(rows,candidates,cached_only=False):
+    """Disambiguate same-title publisher runs using real owned issue dates.
+    Never guess the volume start year from the latest downloaded issue year.
+    """
+    if not rows or not candidates:return None
+    pub=publisher(rows[0]['publisher']);key=volume_resolution_key(pub,rows[0]['series'])
+    anchors=[]
+    for row in rows:
+        ident=identity(row,{})
+        year=ident[4] if ident else None
+        if not year and ident and not ident[2]:
+            try:year=int(row.get('year') or 0)
+            except (TypeError,ValueError):year=None
+        if ident and year and 1800<=year<=2100:anchors.append((ident[3],str(year)))
+    anchors=sorted(set(anchors),key=lambda a:(int(a[1]),float(a[0])),reverse=True)[:2]
+    if not anchors:return None
+    saved=cache_get('series-volume-resolution',key)
+    if isinstance(saved,dict) and any(list(a) in saved.get('anchors',[]) for a in anchors):
+        matched=[v for v in candidates if v['id']==saved.get('id')]
+        if len(matched)==1:return matched[0]
+    survivors=list(candidates)
+    for num,year in anchors:
+        matches=[];unknown=False
+        for v in survivors:
+            vid=v['id'];issues=cache_get('series-issues',str(vid))
+            if issues is None:
+                ck=f'{vid}:{num}:{year}'
+                issues=cache_get('volume-issue-anchor',ck)
+                if issues is None:
+                    if cached_only:unknown=True;continue
+                    r=request('issues',{'filter':f'volume:{vid},issue_number:{num}','field_list':'id,name,issue_number,cover_date,store_date,volume','limit':25},publisher_name=pub)
+                    issues=r.get('results')
+                    if not isinstance(issues,list) or int(r.get('number_of_total_results',0))>25:unknown=True;continue
+                    cache_put('volume-issue-anchor',ck,issues,7*86400)
+            if any(i.get('volume',{}).get('id')==vid and number(i.get('issue_number'))==num and year in (str(i.get('cover_date') or '')[:4],str(i.get('store_date') or '')[:4]) for i in issues):
+                matches.append(v)
+        if unknown:return None
+        if not matches:return None
+        survivors=matches
+    if len(survivors)==1:
+        if not cached_only:cache_put('series-volume-resolution',key,{'id':survivors[0]['id'],'anchors':[list(a) for a in anchors]},90*86400)
+        return survivors[0]
+    return None
+
 def series_gaps(rows,cached_only=False,volume=None):
     if not KEY.is_file():return {'state':'unconfigured'}
     s,sy=clean_series(rows[0]['series']) if rows else (volume['name'],int(volume['start_year']));pub=publisher(rows[0]['publisher'] if rows else volume['publisher']['name'])
@@ -229,7 +276,10 @@ def series_gaps(rows,cached_only=False,volume=None):
             volumes=[x for x in resp.get('results',[]) if isinstance(x,dict) and norm(x.get('name'))==norm(s) and isinstance(x.get('id'),int) and isinstance(x.get('publisher'),dict)]
             cache_put('volume-search',norm(s),volumes,90*86400 if volumes else 7*86400)
         candidates=[v for v in volumes if publisher(v['publisher'].get('name'))==pub and (not sy or str(v.get('start_year'))==str(sy))]
-        if len(candidates)!=1:return {'state':'unmatched'}
+        if len(candidates)!=1:
+            resolved=resolve_owned_volume(rows,candidates,cached_only) if len(candidates)>1 and not volume else None
+            if not resolved:return {'state':'unchecked' if cached_only and candidates else 'unmatched'}
+            candidates=[resolved]
         v=candidates[0];vid=v['id'];issues=cache_get('series-issues',str(vid))
         if issues is None and int(v.get('count_of_issues') or 0)>500:
             if cached_only:
@@ -270,7 +320,7 @@ def series_gaps(rows,cached_only=False,volume=None):
             if n not in have:missing.append({'number':n,'title':str(i.get('name') or '')[:200],'date':i.get('cover_date'),'store_date':i.get('store_date'),'source_url':source_url(i.get('site_detail_url'),i['id'])})
         missing.sort(key=lambda i:float(i['number']))
         with connection() as c:expires=c.execute("SELECT expires FROM cached WHERE kind='series-issues' AND key=?",(str(vid),)).fetchone()
-        return {'expires':expires[0] if expires else int(time.time()),'state':'matched','volume':str(v.get('name') or s),'year':v.get('start_year'),'catalog_total':len(catalog),'owned':len(have&catalog),'owned_numbers':sorted(have&catalog,key=float),'unknown_local':unknown,'unknown_catalog':unknown_catalog,'missing':missing}
+        return {'expires':expires[0] if expires else int(time.time()),'state':'matched','provider':'Comic Vine','volume':str(v.get('name') or s),'year':v.get('start_year'),'catalog_total':len(catalog),'owned':len(have&catalog),'owned_numbers':sorted(have&catalog,key=float),'unknown_local':unknown,'unknown_catalog':unknown_catalog,'missing':missing}
     except (Temporary,OSError,sqlite3.Error,ValueError,KeyError,TypeError):return {'state':'temporary'}
     finally:
         if not cached_only:LOCK.release()

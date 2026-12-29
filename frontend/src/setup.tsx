@@ -1,4 +1,4 @@
-import React,{useState,useEffect} from 'react';
+import React,{useState,useEffect,useRef} from 'react';
 import {Alert,Anchor,Button,Card,Center,Divider,Group,PasswordInput,Stack,Stepper,Text,TextInput,Title,Loader} from '@mantine/core';
 import {KeyRound,ShieldCheck,Check,ExternalLink,LogOut,BookOpen} from 'lucide-react';
 import {ComicoreWordmark} from './wordmark';
@@ -8,12 +8,13 @@ function Layout({children}){return <Center mih="100dvh" p="md" style={{backgroun
 function KeyField({value,onChange}){return <Stack gap="xs"><PasswordInput label="Comic Vine API key" placeholder="Paste your API key" value={value} onChange={e=>onChange(e.currentTarget.value)} autoComplete="off"/><Anchor href={CV} target="_blank" rel="noopener noreferrer" size="sm">Get a Comic Vine API key <ExternalLink size={13}/></Anchor></Stack>}
 export function SetupGate({children}){
  const [status,S]=useState(null),[step,Step]=useState(0),[pw,Pw]=useState(''),[confirm,C]=useState(''),[key,K]=useState(''),[busy,B]=useState(false),[error,E]=useState(''),[message,M]=useState(''),[user,U]=useState('admin');
+ const loginPending=useRef(false);
  useEffect(()=>{request('status').then(S).catch(e=>E(e.message))},[]);
  async function run(fn){B(true);E('');try{await fn()}catch(e){E(e.message)}finally{B(false)}}
  const finish=(skip=false)=>run(async()=>{const s=await request('finish',{});if(skip)history.replaceState(null,'','/#settings');S(s)});
  if(!status)return <Layout>{error?<Alert color="red">{error}</Alert>:<Center><Loader color="gold"/></Center>}</Layout>;
  if(!status.enabled)return children;
- if(!status.authenticated)return <Layout><Title order={3}>Sign in</Title><TextInput label="Username" value={user} onChange={e=>U(e.currentTarget.value)}/><PasswordInput label="Password" value={pw} onChange={e=>Pw(e.currentTarget.value)} autoComplete="current-password"/>{error&&<Alert color="red">{error}</Alert>}<Button loading={busy} onClick={()=>run(async()=>{S(await request('login',{username:user,password:pw}));Pw('')})}>Sign in</Button></Layout>;
+ if(!status.authenticated)return <Layout><Stack component="form" gap="lg" onSubmit={e=>{e.preventDefault();if(loginPending.current)return;loginPending.current=true;void run(async()=>{S(await request('login',{username:user,password:pw}));Pw('')}).finally(()=>{loginPending.current=false})}}><Title order={3}>Sign in</Title><TextInput label="Username" name="username" autoComplete="username" value={user} onChange={e=>U(e.currentTarget.value)} required/><PasswordInput label="Password" name="password" value={pw} onChange={e=>Pw(e.currentTarget.value)} autoComplete="current-password" required/>{error&&<Alert color="red" role="alert">{error}</Alert>}<Button type="submit" loading={busy}>Sign in</Button></Stack></Layout>;
  if(status.complete)return children;
  return <Layout><Stack gap="xs"><Title order={2}>Set up Comicore</Title><Text c="dimmed" size="sm">Connect your metadata provider and secure your library.</Text></Stack><Stepper active={step} size="sm" allowNextStepsSelect={false} iconSize={30}>
   <Stepper.Step label="Password" icon={<ShieldCheck size={17}/>}>

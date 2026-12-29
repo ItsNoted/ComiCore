@@ -49,8 +49,8 @@ def parse(body):
     return items
 def refresh():
     d=read();now=int(time.time());merged={i['page']:i for i in d['items'] if i['listed']>=now-30*86400 and '0-day' in [t.casefold() for t in i['tags']]}
-    # First run backfills up to 72 RSS entries, then only recent pages every two hours.
-    pages=6 if d.get('channel')!=FEED else 2
+    # Collect at least 100 single issues on the initial scan, then refresh recent pages.
+    pages=16 if d.get('channel')!=FEED or len(merged)<100 else 2
     for n in range(1,pages+1):
         url=FEED if n==1 else FEED+'?paged='+str(n)
         req=urllib.request.Request(url,headers={'User-Agent':'SillyComicViewer/1.0 (personal library release metadata)','Accept':'application/rss+xml,application/xml'})
@@ -62,7 +62,8 @@ def refresh():
         except urllib.error.HTTPError as e:
             if e.code in (429,503):getcomics.record_pause(e)
             raise
-        if n<pages:time.sleep(.5)
+        if n>=2 and len(merged)>=100:break
+        if n<pages:time.sleep(2.5)
     result={'updated':now,'channel':FEED,'items':sorted(merged.values(),key=lambda i:(i['listed'],i['page']),reverse=True)[:500]}
     with tempfile.NamedTemporaryFile('w',dir=CACHE.parent,delete=False,encoding='utf8') as f:
         json.dump(result,f,ensure_ascii=False);f.flush();os.fsync(f.fileno());name=f.name

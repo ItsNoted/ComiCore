@@ -37,7 +37,7 @@ export function About() {
           <Text size="sm" c="dimmed">
             Primary discovery source: <Anchor href="https://getcomics.org/" target="_blank" rel="noreferrer" c="orange">GetComics</Anchor>. Built with <Anchor href="https://mantine.dev/" target="_blank" rel="noreferrer" c="orange">Mantine</Anchor>. Optional metadata from <Anchor href="https://comicvine.gamespot.com/" target="_blank" rel="noreferrer" c="orange">Comic Vine</Anchor> and <Anchor href="https://www.comics.org/" target="_blank" rel="noreferrer" c="orange">Grand Comics Database</Anchor> (CC BY-SA 4.0).
           </Text>
-          <Anchor href="https://github.com/ItsNoted/comics" target="_blank" rel="noreferrer" size="sm" c="orange">GitHub repository</Anchor>
+          <Anchor href="https://github.com/ItsNoted/ComiCore" target="_blank" rel="noreferrer" size="sm" c="orange">GitHub repository</Anchor>
         </Box>
       </Stack>
     </Box>

@@ -14,6 +14,7 @@ import new_series
 import gcd_provider
 import gcd_local
 import source_releases
+import discover_cv_covers
 import library_health
 BASE=pathlib.Path(__file__).resolve().parent
 DATA=BASE/'data'; DATA.mkdir(mode=0o700,exist_ok=True)
@@ -77,11 +78,12 @@ def add_source_placeholder(c,pub,series,page):
 def source_series_cover(pub,series):
     try:manifest=json.loads((DATA/'discover-covers.json').read_text())
     except (OSError,ValueError):manifest={}
+    manifest={**discover_cv_covers.cached(),**manifest}
     raw={i['page']:i for i in source_releases.read()['items']}
     for page,folder in source_releases.registrations().items():
         if tuple(folder)!=(pub,series):continue
         cover=(manifest.get(page) or {}).get('cover')
-        if isinstance(cover,str) and cover.startswith('/assets/discover/'):return cover
+        if isinstance(cover,str) and cover.startswith(('/assets/discover/','/api/source-releases/cover/')):return cover
         cover=(raw.get(page) or {}).get('cover')
         if isinstance(cover,str) and cover.startswith('https://getcomics.org/'):return cover
     return None
@@ -122,7 +124,7 @@ def test_source_feed_loop():
     # Twice daily at 11:00/23:00 UTC (6am/6pm Eastern in winter).
     # A genuinely fresh installation gets one initial feed check, then the
     # two regular slots. Do not refresh a populated cache on every restart.
-    if not source_releases.read()['updated'] and getcomics.pause_until()<=time.time():
+    if (not source_releases.read()['updated'] or (len(source_releases.read()['items'])<100 and source_releases.read()['updated']<time.time()-7200)) and getcomics.pause_until()<=time.time():
         try:
             source_releases.refresh();SOURCE_FEED_STATE['error']=None
         except Exception:
@@ -158,6 +160,7 @@ def source_feed():
     except (OSError,ValueError):pass
     try:cover_manifest=json.loads((DATA/'discover-covers.json').read_text())
     except (OSError,ValueError):pass
+    cv_covers=discover_cv_covers.cached()
     preview=(DATA/'discover-seed.json').is_file()
     with db() as c:local=[dict(r) for r in c.execute('SELECT publisher,series,start_year,file_count FROM series_stats')]
     known=new_series.feed();tracked={x['id']:x for x in new_series.tracked()}
@@ -227,7 +230,7 @@ def source_feed():
         public=preview_seed.get(r['page'],{})
         item['publisher']=item['publisher'] or (saved or {}).get('publisher') or public.get('publisher') or standard.get(pub)
         item['series_count']=count or public.get('series_count')
-        item['cover']=(cover_manifest.get(r['page']) or {}).get('cover') or r.get('cover')
+        item['cover']=(cover_manifest.get(r['page']) or {}).get('cover') or (cv_covers.get(r['page']) or {}).get('cover') or r.get('cover')
         items.append(item)
     return {'updated':raw['updated'],'items':items,'error':SOURCE_FEED_STATE['error'],'preview':preview,'downloads_enabled':not preview or os.environ.get('COMICS_MANUAL_ONLY',os.environ.get('COMICS_TEST_MANUAL_ONLY'))=='1'}
 def recently_added_series():
@@ -609,10 +612,8 @@ def source_only_gaps(pub,series,rows):
 
 def series_gap_result(pub,series,rows,cached_only=False,prefer_live=False):
     tracked=new_series.tracking(pub,series)
-    if not tracked:
-        source_result=source_only_gaps(pub,series,rows)
-        if source_result is not None:return source_result
-    if not rows and not tracked:return {'state':'unmatched','message':'Series not found'}
+    source_result=source_only_gaps(pub,series,rows) if not tracked else None
+    if not rows and not tracked:return source_result or {'state':'unmatched','message':'Series not found'}
     if tracked and tracked.get('gcd_id'):
         result=gcd_local.registered_gaps(tracked,rows,gcd_provider.get_cache('gcd-series-recent:'+str(tracked['gcd_id'])))
         if rows and not cached_only:save_coverage(pub,series,result,rows)
@@ -632,7 +633,7 @@ def series_gap_result(pub,series,rows,cached_only=False,prefer_live=False):
     if alternate is None:
         try:alternate=gcd_local.gaps(pub,series,rows,canonical)
         except (OSError,ValueError,sqlite3.Error,KeyError,TypeError):pass
-    if alternate is not None and (not prefer_live or not alternate.get('unknown_catalog') or cached_only):
+    if alternate is not None and (not prefer_live or cached_only):
         if rows and not cached_only:save_coverage(pub,series,alternate,rows)
         return alternate
     if not cached_only:
@@ -648,6 +649,7 @@ def series_gap_result(pub,series,rows,cached_only=False,prefer_live=False):
             if x is not None:result=x
         except (gcd_provider.Temporary,OSError,ValueError,sqlite3.Error,KeyError,TypeError):pass
     if result.get('state')!='matched' and alternate is not None:result=alternate
+    if result.get('state')!='matched' and source_result is not None:result=source_result
     if rows and not cached_only:save_coverage(pub,series,result,rows)
     return result
 def init_coverage():
@@ -1417,15 +1419,19 @@ def canonical_volume(pub,series,tracked=None):
     if tracked:return tracked['volume']
     title,year=comicvine.clean_series(series)
     vs=comicvine.cache_get('volume-search',comicvine.norm(title)) or []
-    candidates=[v for v in vs if comicvine.publisher(v['publisher']['name'])==comicvine.publisher(pub) and str(v.get('start_year'))==str(year)]
-    return candidates[0] if len(candidates)==1 else None
+    candidates=[v for v in vs if comicvine.publisher(v['publisher']['name'])==comicvine.publisher(pub) and (not year or str(v.get('start_year'))==str(year))]
+    if len(candidates)==1:return candidates[0]
+    if not candidates:return None
+    with db() as c:rows=[dict(r) for r in c.execute('SELECT * FROM comics WHERE publisher=? AND series=?',(pub,series))]
+    return comicvine.resolve_owned_volume(rows,candidates,cached_only=True)
+
 def page_lookup_loop():
     global PAGE_LOOKUP_ACTIVE
     next_followed=0
     while True:
         try:
             now=int(time.time())
-            if now>=next_followed:
+            if now>=next_followed and os.environ.get('COMICS_MANUAL_ONLY',os.environ.get('COMICS_TEST_MANUAL_ONLY'))!='1':
                 for item in new_series.tracked():
                     v=item['value']['volume']
                     if not v:continue
@@ -1444,7 +1450,7 @@ def page_lookup_loop():
                     with sqlite3.connect(COVERAGE_DB,timeout=3) as c:c.execute('DELETE FROM page_lookup_queue WHERE publisher=? AND series=?',key)
                     continue
                 v=canonical_volume(pub,series,tracked)
-                if v and (comicvine.cache_get("series-issues",str(v["id"])) is not None or (gcd_provider.status(v["id"]) or {}).get("state")=="complete"):
+                if v and comicvine.cache_get("series-issues",str(v["id"])) is not None:
                     with sqlite3.connect(COVERAGE_DB,timeout=3) as c:c.execute("DELETE FROM page_lookup_queue WHERE publisher=? AND series=?",key)
                     continue
                 cv_ok=cv_available(comicvine.HOUR_LIMIT if item['priority'] else SCAN_BACKGROUND_LIMIT)
@@ -1480,8 +1486,11 @@ def series_overview(pub,series):
     if not stat and not tracked:raise KeyError()
     if len(local)>10000:raise ValueError('Series too large')
     r=series_gap_result(pub,series,local,cached_only=True)
-    if r.get('state') in ('unchecked','temporary','too_large'):
-        if enqueue_page_lookup(pub,series):r={'state':'checking','progress':0,'total':0,'waiting':PAGE_LOOKUP_ACTIVE!=(pub,series)}
+    if r.get('state') in ('unchecked','temporary','too_large') or (r.get('state')=='matched' and r.get('provider') not in (None,'Comic Vine') and comicvine.KEY.is_file()):
+        if enqueue_page_lookup(pub,series):
+            if r.get('state')=='matched':r['metadata_refreshing']=True;r['waiting']=PAGE_LOOKUP_ACTIVE!=(pub,series)
+            else:r={'state':'checking','progress':0,'total':0,'waiting':PAGE_LOOKUP_ACTIVE!=(pub,series)}
+
     numbered={};extras=[]
     for file in local:
         ident=comicvine.identity(file,{})
@@ -1499,7 +1508,7 @@ def series_overview(pub,series):
             if num not in checks or checks[num]['checked_at']<job['created']:
                 checks[num]={'number':num,'state':job['status'],'checked_at':job['created'],'message':job.get('error')}
     ordered=sorted(numbered.values(),key=lambda x:float(x['number']))+sorted(extras,key=lambda x:x['title'].casefold())
-    return {'publisher':pub,'series':series,'year':stat['start_year'] if stat else tracked['start_year'],'cover_id':stat['cover_id'] if stat else '', 'cover_url':(tracked.get('cover') if tracked else None) or source_series_cover(pub,series),'file_count':len(local),'local_numbered':sum(bool(x['files']) for x in numbered.values()),'metadata':{k:v for k,v in r.items() if k!='missing'},'issues':ordered,'checks':list(checks.values()),'follows':new_series.is_followed(pub,series)}
+    return {'publisher':pub,'series':series,'year':stat['start_year'] if stat else tracked['start_year'],'cover_id':stat['cover_id'] if stat else '', 'cover_url':(tracked.get('cover') if tracked else None) or source_series_cover(pub,series),'file_count':len(local),'local_numbered':sum(bool(x['files']) for x in numbered.values()),'known_count':len(numbered),'known_missing':sum(not x['files'] for x in numbered.values()),'metadata':{k:v for k,v in r.items() if k!='missing'},'issues':ordered,'checks':list(checks.values()),'follows':new_series.is_followed(pub,series)}
 
 HISTORY_VISIBILITY=DATA/'download-history-visibility.json'
 HISTORY_VISIBILITY_LOCK=threading.Lock()
@@ -1617,6 +1626,15 @@ class Handler(BaseHTTPRequestHandler):
                 try:return self.j(clear_history_view(d.get('kind','filed')))
                 except ValueError as e:return self.j({'error':str(e)},400)
             if self.path=='/api/downloads':return self.j(downloads.enqueue(d.get('url'),d.get('filename')),201)
+            if self.path=='/api/series/metadata-refresh':
+                pub,series=str(d.get('publisher',''))[:300],str(d.get('series',''))[:400]
+                with db() as c:known=c.execute('SELECT 1 FROM series_stats WHERE publisher=? AND series=?',(pub,series)).fetchone()
+                if not known:return self.j({'error':'Series not found.'},404)
+                with sqlite3.connect(COVERAGE_DB,timeout=3) as c:
+                    c.execute('DELETE FROM page_lookup_retry WHERE publisher=? AND series=?',(pub,series))
+                    c.execute('UPDATE page_lookup_queue SET next_at=?,priority=1 WHERE publisher=? AND series=?',(int(time.time()),pub,series))
+                enqueue_page_lookup(pub,series)
+                return self.j({'message':'Comic Vine metadata lookup queued.'},202)
             if self.path=='/api/source-releases/match-add':
                 try:return self.j(match_and_add_release(str(d.get('page',''))[:500]),201)
                 except ValueError as e:return self.j({'error':str(e)},422)
@@ -1661,6 +1679,10 @@ class Handler(BaseHTTPRequestHandler):
             def get(k,default=''):return q.get(k,[default])[0]
             if path=='/api/setup/status':return self.j(setup_auth.status(self))
             if path.startswith('/api/') and not setup_auth.authenticated(self):return self.j({'error':'Sign in required.'},401)
+            m=re.fullmatch(r'/api/source-releases/cover/([a-f0-9]{32})\.webp',path)
+            if m:
+                asset=discover_cv_covers.DIR/(m[1]+'.webp')
+                return self.send_data(200,asset.read_bytes(),'image/webp','private, max-age=86400')
             if path=='/api/source-releases/details':return self.j(discover_issue_details(get('page')))
             if path=='/api/downloads/queue':return self.j(downloads.queue_usage())
             if path=='/api/downloads':
@@ -1819,18 +1841,19 @@ if __name__=='__main__':
     if DB.exists() and os.environ.get('COMICS_MANUAL_ONLY',os.environ.get('COMICS_TEST_MANUAL_ONLY'))=='1':reconcile_test_inbox()
     threading.Thread(target=index_loop,daemon=True).start()
     threading.Thread(target=offline_scan_loop,daemon=True,name='gcd-offline-coverage').start()
+    threading.Thread(target=gcd_scan_loop,daemon=True,name='gcd-metadata').start()
+    threading.Thread(target=large_scan_loop,daemon=True,name='large-series-metadata').start()
+    threading.Thread(target=page_lookup_loop,daemon=True,name='series-page-metadata').start()
     if os.environ.get('COMICS_MANUAL_ONLY',os.environ.get('COMICS_TEST_MANUAL_ONLY'))!='1':
         threading.Thread(target=scan_loop,daemon=True,name='comicvine-coverage').start()
-        threading.Thread(target=page_lookup_loop,daemon=True,name='series-page-metadata').start()
         threading.Thread(target=discovery_loop,daemon=True,name='new-series-discovery').start()
         threading.Thread(target=test_source_feed_loop,daemon=True,name='getcomics-releases').start()
         threading.Thread(target=source_link_loop,daemon=True,name='getcomics-listing-checks').start()
         threading.Thread(target=source_metadata_loop,daemon=True,name='release-series-counts').start()
         threading.Thread(target=auto_download_loop,daemon=True,name='new-series-auto-download').start()
-        threading.Thread(target=large_scan_loop,daemon=True,name='large-series-metadata').start()
-        threading.Thread(target=gcd_scan_loop,daemon=True,name='gcd-metadata').start()
     else:
         threading.Thread(target=test_source_feed_loop,daemon=True,name='test-feed-twice-daily').start()
+    threading.Thread(target=discover_cv_covers.loop,args=(source_feed,resolve_release_volume),daemon=True,name='discover-cv-covers').start()
     threading.Thread(target=bulk_download_loop,daemon=True,name='series-bulk-download').start()
     def tailnet_listener():
         while True:

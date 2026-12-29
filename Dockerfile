@@ -8,7 +8,7 @@ RUN npm run build
 FROM caddy:2-alpine AS proxy
 
 FROM python:3.12-alpine
-LABEL org.opencontainers.image.source="https://github.com/ItsNoted/comics"
+LABEL org.opencontainers.image.source="https://github.com/ItsNoted/ComiCore"
 RUN apk add --no-cache libarchive-tools libarchive 7zip poppler-utils && pip install --no-cache-dir Pillow
 WORKDIR /app
 RUN mkdir -p /app/data /comics /etc/caddy
