@@ -1,10 +1,30 @@
-# Comics
+# Comicore
 
-A self-hosted comic library browser, reader, metadata index, and download manager for a trusted private network. Browse by series, publisher and year; follow ongoing series; review availability and download history. The interface uses React and Mantine, with compatibility components for existing reader controls.
+A self-hosted comic library browser, reader and download manager. Discover recent single issues, organize your own library by publisher and series, and read your comics in the browser.
 
-## Run locally
+## Quick start
 
-Requires Python 3.10+, Pillow, SQLite with FTS5, libarchive, 7-Zip, Poppler utilities, and Node.js 20+. From the repository root:
+```sh
+docker compose up -d --build
+```
+
+Open [http://localhost:18872](http://localhost:18872). The first-run setup lets you set an admin password and optionally add a Comic Vine key. The default Compose binds to localhost; for private LAN or Tailscale access, set `COMICORE_BIND`, `COMICORE_HOST` and `COMICORE_ORIGIN` to your chosen private address and matching URL. Do not expose the service directly to the Internet.
+
+Mount your library in `./comics` (or change the Compose mount). Comicore stores its database, settings and credentials in `./data`. Completed issues are filed as `Publisher/Series/Issue` without overwriting existing files.
+
+## Features
+
+- Discover recent single issues, with twice-daily feed checks and optional Comic Vine metadata.
+- Add a series or download an issue independently of a Comic Vine key; partial source-backed catalogs remain explicitly partial.
+- Live transfer progress, pause/resume where supported by the source, cancel and clear queue, completion tracking, and a browser reader for CBZ, CBR and PDF.
+- Recently added first on Home; added series hidden by default in Discover.
+- Optional password protection and local-time retry timestamps.
+
+Check All lookups wait at least 2.5 seconds between checks and honor provider Retry-After pauses. Only use sources and files you are authorized to access.
+
+## Configuration
+
+The app can also run natively with Python 3.10+, Pillow, SQLite with FTS5, libarchive, 7-Zip, Poppler utilities and Node.js 20+.
 
 ```sh
 npm ci
@@ -13,23 +33,8 @@ python3 -m pip install Pillow
 COMICS_ROOT=/path/to/Comics python3 server.py
 ```
 
-The default listener is `http://127.0.0.1:18872/`. The library is indexed in `data/` on first startup.
+Native defaults to `127.0.0.1:18872`. Configure `COMICS_HOST`, `COMICS_PORT`, and `COMICS_LAN` for your private network. Docker enables manual-only mode by default; set `COMICS_MANUAL_ONLY=0` to enable the background following workflow, and configure optional `COMICS_NTFY_URL` for automatic-download notifications.
 
-## Configuration
+Get a [Comic Vine API key](https://comicvine.gamespot.com/api/) from the provider. Optional keys and other credentials are stored locally in `data/`, never in source. A compatible local GCD metadata index, if supplied, lives at `data/gcd-local-index.sqlite3`. GCD metadata is CC BY-SA 4.0. See [Grand Comics Database](https://www.comics.org/).
 
-The app reads optional `data/server-config.json`; environment variables override these settings.
-
-| Setting | Environment | Default |
-| --- | --- | --- |
-| Library directory | `COMICS_ROOT` | `/comics` |
-| Listen address | `COMICS_HOST` | `127.0.0.1` |
-| HTTP port | `COMICS_PORT` | `18872` |
-| Allowed client network | `COMICS_LAN` | `127.0.0.0/8` |
-| Optional private Tailscale listener | `COMICS_TAIL_HOST` | disabled |
-| Allowed Tailscale network | `COMICS_TAIL_NET` | `100.64.0.0/10` |
-
-For private LAN access set the listen address and allowed subnet explicitly. The application has no user login and can write to the library, so do not expose it to the public Internet.
-
-Optional metadata credentials are stored in the ignored `data/comicvine.key`, `data/comicvine.backup.key` and GCD token file; they are never part of the repository. A compatible local GCD metadata index, if supplied, lives at `data/gcd-local-index.sqlite3`. GCD metadata is CC BY-SA 4.0. See [Grand Comics Database](https://www.comics.org/).
-
-No comic files, private metadata databases, credentials, or download history are included in this repository.
+No comic files, personal configuration, cached provider artwork, private library databases, API keys, or download history are included in this repository.

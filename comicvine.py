@@ -43,7 +43,7 @@ def request(endpoint,params,publisher_name=None):
     if endpoint not in ('search','issues','volumes') and not re.fullmatch(r'issue/4000-\d+',endpoint):
         raise ValueError('Unsupported provider route')
     # Explicit publisher partition, never rotate keys on errors or throttling.
-    scoped=publisher(publisher_name)=='marvel'
+    scoped=publisher(publisher_name)=='marvel' and os.environ.get('COMICS_MANUAL_ONLY',os.environ.get('COMICS_TEST_MANUAL_ONLY'))!='1'
     path=BACKUP_KEY if scoped else KEY
     scope='marvel' if scoped else 'primary'
     if not path.is_file():raise Temporary('Comic Vine key missing for this publisher')

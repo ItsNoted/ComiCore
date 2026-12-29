@@ -1,0 +1,29 @@
+name: Docker image
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: comicore-docker
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: docker build -t ghcr.io/itsnoted/comicore:latest .
+      - name: Clean-install regression
+        run: |
+          docker run --rm -i --network none -e COMICS_MANUAL_ONLY=1 -e COMICS_HOST=127.0.0.1 -e COMICS_LAN=127.0.0.0/8 --entrypoint python3 ghcr.io/itsnoted/comicore:latest - < tests/clean-install-regression.py
+      - name: Publish tested image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag ghcr.io/itsnoted/comicore:latest ghcr.io/itsnoted/comicore:${{ github.sha }}
+          docker push ghcr.io/itsnoted/comicore:latest
+          docker push ghcr.io/itsnoted/comicore:${{ github.sha }}

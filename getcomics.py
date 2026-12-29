@@ -22,7 +22,7 @@ def record_pause(e):
         json.dump({'until':until,'status_code':int(e.code),'recorded_at':now,'provider_retry_after':provider},f);f.flush();os.fsync(f.fileno());name=f.name
     os.replace(name,PAUSE_FILE)
 def pause_message():
-    d=pause_info();status=d.get('status_code');stamp=time.strftime('%I:%M %p',time.localtime(pause_until()))
+    d=pause_info();status=d.get('status_code');stamp=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(pause_until()))
     if not status:return 'GetComics returned a temporary error; retry after '+stamp+'.'
     return 'GetComics HTTP '+str(status)+(' · Retry-After until ' if d.get('provider_retry_after') else ' · retry after ')+stamp+'.'
 class SourceError(Exception):pass

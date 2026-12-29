@@ -6,10 +6,20 @@
 .comicore-app .mantine-AppShell-main {
   /* Contain the first child's top margin so the page gradient starts at y=0. */
   display: flow-root;
-  background: radial-gradient(ellipse 70% 520px at 55% 0, rgba(230,116,34,.19), transparent 72%), #1b1d20;
-  background-repeat: no-repeat;
-  background-attachment: fixed;
+  position: relative;
+  isolation: isolate;
+  background: #1b1d20;
   min-height: 100dvh;
+}
+/* Keep the page gradient viewport-anchored on every scroll container and
+   avoid mobile browsers' inconsistent fixed-background rendering. */
+.comicore-app .mantine-AppShell-main::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  background: radial-gradient(ellipse 70% 520px at 55% 0, rgba(230,116,34,.19), transparent 72%), #1b1d20;
 }
 .comicore-app .library-header {
   background: transparent;
@@ -27,9 +37,8 @@
   overflow:visible;
 }
 @media(max-width: 767px) {
-  .comicore-app .mantine-AppShell-main {
+  .comicore-app .mantine-AppShell-main::before {
     background: radial-gradient(ellipse 100% 620px at 50% 0, rgba(230,116,34,.17), transparent 78%), #1b1d20;
-    background-attachment: scroll;
   }
   .comicore-glyphs { width: 120px; }
 }
@@ -122,8 +131,8 @@
   .comicore-app .filters:not(.filters-expanded) .filter-row { display:none!important; }
 }
 
-/* A single uninterrupted page gradient when at rest; only tint the sticky
-   controls when content actually scrolls behind them. */
+/* Paint the sticky filters with the same viewport-anchored gradient
+   as the page so scrolling cards are masked without a dark strip. */
 .comicore-app .comicore-browse-header {
   background: transparent;
   border-bottom-color: transparent;
@@ -131,10 +140,20 @@
   backdrop-filter: none;
 }
 .comicore-app .comicore-browse-header.is-stuck {
-  background: rgba(27,29,32,.94);
-  border-bottom-color: var(--border);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  background: radial-gradient(ellipse 70% 520px at 55% 0, rgba(230,116,34,.19), transparent 72%), #1b1d20;
+  background-attachment: fixed;
+  background-repeat: no-repeat;
+  border-bottom-color: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+@media(max-width:767px) {
+  .comicore-app .comicore-browse-header.is-stuck {
+    background: radial-gradient(ellipse 100% 620px at 50% 0, rgba(230,116,34,.17), transparent 78%), #1b1d20;
+    background-size: 100vw 100dvh;
+    background-position: center top;
+    background-repeat: no-repeat;
+  }
 }
 
 /* Solid dark surfaces keep controls distinct against the orange page gradient. */

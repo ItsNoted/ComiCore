@@ -154,6 +154,9 @@ def bulk_pending(limit=3):
     with conn() as c:return [dict(r) for r in c.execute("SELECT * FROM bulk_requests WHERE status='pending' ORDER BY requested,CAST(number AS REAL) LIMIT ?",(limit,))]
 def bulk_set(pub,series,num,status,message=None):
     with conn() as c:c.execute('UPDATE bulk_requests SET status=?,message=? WHERE publisher=? AND series=? AND number=?',(status,message,pub,series,num))
+def bulk_cancel_all():
+    with conn() as c:
+        return c.execute("UPDATE bulk_requests SET status='cancelled',message=NULL WHERE status IN ('pending','checking')").rowcount
 def bulk_resume():
     with conn() as c:c.execute("UPDATE bulk_requests SET status='pending' WHERE status='checking'")
 def bulk_status(pub=None,series=None):

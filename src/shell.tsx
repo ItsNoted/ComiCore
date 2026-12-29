@@ -1,9 +1,9 @@
 import React,{useState} from 'react';
 import {ActionIcon,AppShell,Burger,Drawer,Group,Stack,Text,Tooltip,NavLink,Box,Divider,ScrollArea} from '@mantine/core';
-import {House,CalendarDays,ChartNoAxesCombined,ShieldCheck,Download,Settings,PanelLeftClose,PanelLeftOpen,Library,BookOpen} from 'lucide-react';
+import {House,Compass,ChartNoAxesCombined,ShieldCheck,Download,Settings,PanelLeftClose,PanelLeftOpen,Library,BookOpen} from 'lucide-react';
 import './shell.css';
 import {ComicoreWordmark} from './wordmark';
-const groups=[{label:'Library',items:[{id:'home',label:'Home',Icon:House},{id:'new-series',label:'New Series',Icon:CalendarDays},{id:'insights',label:'Insights',Icon:ChartNoAxesCombined},{id:'health',label:'Library Health',Icon:ShieldCheck}]},{label:'Downloads',items:[{id:'downloads',label:'Downloads',Icon:Download},{id:'downloads-following',label:'Following',Icon:BookOpen},{id:'completion',label:'Completion',Icon:Library}]}];
+const groups=[{label:'Library',items:[{id:'home',label:'Home',Icon:House},{id:'new-series',label:'Discover',Icon:Compass},{id:'insights',label:'Insights',Icon:ChartNoAxesCombined},{id:'health',label:'Library Health',Icon:ShieldCheck}]},{label:'Downloads',items:[{id:'downloads',label:'Downloads',Icon:Download},{id:'downloads-following',label:'Following',Icon:BookOpen},{id:'completion',label:'Completion',Icon:Library}]}];
 export function ComicShell({section,navigate,children}) {
  const [collapsed,C]=useState(()=>localStorage.getItem('comicore.nav.collapsed')==='1'),[opened,O]=useState(false);
  const active=section==='browse'?'home':section==='downloads'&&location.hash==='#downloads-following'?'downloads-following':section;

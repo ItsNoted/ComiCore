@@ -1,6 +1,7 @@
 """Read the publisher's public release RSS; metadata only, never follow file links."""
-import datetime as dt, email.utils, json, os, pathlib, re, tempfile, time, urllib.request, urllib.parse, xml.etree.ElementTree as ET, sqlite3
+import datetime as dt, email.utils, json, os, pathlib, re, tempfile, time, urllib.request, urllib.error, urllib.parse, xml.etree.ElementTree as ET, sqlite3
 import getcomics
+from html.parser import HTMLParser
 BASE=pathlib.Path(__file__).resolve().parent
 CACHE=BASE/'data'/'getcomics-releases.json'
 FEED='https://getcomics.org/tag/0-day/feed/'
@@ -8,6 +9,26 @@ def read():
     try:
         d=json.loads(CACHE.read_text());return d if isinstance(d.get('items'),list) else {'updated':0,'items':[]}
     except (OSError,ValueError):return {'updated':0,'items':[]}
+def feed_cover(item):
+    def safe(url):
+        u=urllib.parse.urlsplit(url or '')
+        return url if u.scheme=='https' and u.netloc=='getcomics.org' and not u.fragment and re.search(r'\.(?:jpg|jpeg|png|webp)$',u.path,re.I) and not u.path.startswith('/dls/') else None
+    for el in item.iter():
+        if el.tag.rsplit('}',1)[-1] in ('thumbnail','content','enclosure'):
+            candidate=safe(el.get('url'))
+            if candidate:return candidate
+    class FirstImage(HTMLParser):
+        def __init__(self):super().__init__();self.url=None
+        def handle_starttag(self,tag,attrs):
+            if tag=='img' and not self.url:
+                attrs=dict(attrs);self.url=safe(attrs.get('src')) or safe(attrs.get('data-src'))
+    parser=FirstImage()
+    for html in [item.findtext('description') or '']+[el.text or '' for el in item if el.tag.rsplit('}',1)[-1]=='encoded']:
+        try:parser.feed(html)
+        except ValueError:pass
+        if parser.url:return parser.url
+    return None
+
 def parse(body):
     if len(body)>2_000_000 or re.search(br'<!DOCTYPE|<!ENTITY',body,re.I):raise ValueError('Unexpected RSS')
     root=ET.fromstring(body)
@@ -24,7 +45,7 @@ def parse(body):
         try:listed=int(email.utils.parsedate_to_datetime(i.findtext('pubDate')).timestamp())
         except (TypeError,ValueError,OverflowError):continue
         if not 0<listed<=time.time()+3600:continue
-        items.append({'title':m[1].strip(),'number':m[2],'year':int(m[3]),'listed':listed,'page':page,'tags':tags})
+        items.append({'title':m[1].strip(),'number':m[2],'year':int(m[3]),'listed':listed,'page':page,'tags':tags,'cover':feed_cover(i)})
     return items
 def refresh():
     d=read();now=int(time.time());merged={i['page']:i for i in d['items'] if i['listed']>=now-30*86400 and '0-day' in [t.casefold() for t in i['tags']]}
@@ -33,9 +54,14 @@ def refresh():
     for n in range(1,pages+1):
         url=FEED if n==1 else FEED+'?paged='+str(n)
         req=urllib.request.Request(url,headers={'User-Agent':'SillyComicViewer/1.0 (personal library release metadata)','Accept':'application/rss+xml,application/xml'})
-        with getcomics.OPENER.open(req,timeout=12) as r:
-            if r.url!=url or not any(x in (r.headers.get('Content-Type') or '') for x in ('xml','rss')):raise ValueError('Unexpected feed response')
-            for item in parse(r.read(2_000_001)):merged[item['page']]=item
+        if getcomics.pause_until()>time.time():raise getcomics.SourceError('GetComics requested a pause')
+        try:
+            with getcomics.OPENER.open(req,timeout=12) as r:
+                if r.url!=url or not any(x in (r.headers.get('Content-Type') or '') for x in ('xml','rss')):raise ValueError('Unexpected feed response')
+                for item in parse(r.read(2_000_001)):merged[item['page']]=item
+        except urllib.error.HTTPError as e:
+            if e.code in (429,503):getcomics.record_pause(e)
+            raise
         if n<pages:time.sleep(.5)
     result={'updated':now,'channel':FEED,'items':sorted(merged.values(),key=lambda i:(i['listed'],i['page']),reverse=True)[:500]}
     with tempfile.NamedTemporaryFile('w',dir=CACHE.parent,delete=False,encoding='utf8') as f:
@@ -50,7 +76,7 @@ def check_conn():
     return c
 def checks():
     with check_conn() as c:return {r['page']:dict(r) for r in c.execute('SELECT * FROM checks')}
-def verify(page):
+def verify(page, include_direct=False):
     item=next((i for i in read()['items'] if i['page']==page),None)
     if not item:raise ValueError('Listing is not in the current source feed')
     if getcomics.pause_until()>time.time():return {'state':'temporary','message':'GetComics requested a pause','checked_at':int(time.time())}
@@ -59,8 +85,9 @@ def verify(page):
             p=getcomics.Page();p.feed(getcomics.fetch(item['page']))
             if not getcomics.title_match(' '.join(' '.join(p.h1).split()),item['title'],item['number'],item['year']):
                 result={'state':'unavailable','message':'The page no longer matches this issue.'}
-            elif getcomics.choose_direct(p,item['title'],item['number'],item['year']):
+            elif (direct:=getcomics.choose_direct(p,item['title'],item['number'],item['year'])):
                 result={'state':'matched','message':None}
+                if include_direct:result['direct']=direct
             elif any(l.casefold()=='download now' and getcomics.safe_dl(u) and getcomics.group_identity(g,item['title'],item['number'],item['year']) for l,u,g in p.group_links):result={'state':'ambiguous','message':'English links found; edition choice needed.'}
             else:result={'state':'unavailable','message':'No verified English direct file link.'}
         except (getcomics.SourceError,ValueError,OSError):result={'state':'temporary','message':'Source did not respond; try again.'}
