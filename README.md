@@ -23,7 +23,7 @@ services:
   comicore:
     image: ghcr.io/itsnoted/comicore:latest
     ports:
-      - "127.0.0.1:18872:8080"
+      - "18872:8080"
     volumes:
       - ./data:/app/data
       - ./comics:/comics
@@ -40,7 +40,7 @@ Open [http://localhost:18872](http://localhost:18872). Set your admin password d
 
 Place your comics in `./comics` or change the left side of the volume mapping to your existing library path. Keep `./data` backed up; it holds settings, credentials and the library index.
 
-For LAN access, private registry authentication, updates and source builds, see the [installation guide](docs/INSTALL.md).
+The port is published on the host; use a trusted private network and set a password. For LAN host configuration, private registry authentication, updates and source builds, see the [installation guide](docs/INSTALL.md).
 
 ## Project structure
 
