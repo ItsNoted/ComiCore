@@ -17,7 +17,7 @@ export function About() {
     <Box component="main" className="library-shell" maw={820} mx="auto">
       <Stack gap="lg" py="md">
         <Box>
-          <Box className="comicore-shell-brand" maw={200} mb="md"><ComicoreWordmark /></Box>
+          <Group justify="space-between" wrap="nowrap" mb="md"><Box className="comicore-shell-brand" maw={200}><ComicoreWordmark /></Box></Group>
           <Title order={2} size="h3" mb="xs">Your comics, in one place.</Title>
           <Text c="dimmed">No overwhelming menus to get buried in. Comicore keeps discovering, organizing and reading your comics simple.</Text>
         </Box>
@@ -37,7 +37,7 @@ export function About() {
           <Text size="sm" c="dimmed">
             Primary discovery source: <Anchor href="https://getcomics.org/" target="_blank" rel="noreferrer" c="orange">GetComics</Anchor>. Built with <Anchor href="https://mantine.dev/" target="_blank" rel="noreferrer" c="orange">Mantine</Anchor>. Optional metadata from <Anchor href="https://comicvine.gamespot.com/" target="_blank" rel="noreferrer" c="orange">Comic Vine</Anchor> and <Anchor href="https://www.comics.org/" target="_blank" rel="noreferrer" c="orange">Grand Comics Database</Anchor> (CC BY-SA 4.0).
           </Text>
-          <Anchor href="https://github.com/ItsNoted/ComiCore" target="_blank" rel="noreferrer" size="sm" c="orange">GitHub repository</Anchor>
+          <Anchor href="https://github.com/ItsNoted/comics" target="_blank" rel="noreferrer" size="sm" c="orange">GitHub repository</Anchor>
         </Box>
       </Stack>
     </Box>

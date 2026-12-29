@@ -43,7 +43,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPENER=urllib.request.build_opener(NoRedirect())
 def fetch(url):
     p=urllib.parse.urlsplit(url)
-    if p.scheme!='https' or p.netloc!='getcomics.org' or not (p.path=='/' and p.query.startswith('s=') or safe_page(url)):raise SourceError('Unexpected source URL')
+    if p.scheme!='https' or p.netloc!='getcomics.org' or not ((p.path=='/' or re.fullmatch(r'/page/[2-9]\d{0,2}/|/page/1\d{1,2}/',p.path)) and len(urllib.parse.parse_qsl(p.query))==1 and p.query.startswith('s=') or safe_page(url)):raise SourceError('Unexpected source URL')
     if pause_until()>time.time():raise SourceError('GetComics requested a pause')
     req=urllib.request.Request(url,headers={'User-Agent':'SillyComicViewer/1.0 (personal library issue listing lookup)','Accept':'text/html'})
     try:

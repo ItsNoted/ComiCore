@@ -4,7 +4,7 @@ import {KeyRound,ShieldCheck,Check,ExternalLink,LogOut,BookOpen} from 'lucide-re
 import {ComicoreWordmark} from './wordmark';
 const CV='https://comicvine.gamespot.com/api/';
 async function request(path,body?){const r=await fetch('/api/setup/'+path,body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error||'Request failed');return d}
-function Layout({children}){return <Center mih="100dvh" p="md" style={{background:'radial-gradient(ellipse at 100% 0%, #3b2715 0%, #191a1d 48%, #111213 100%)'}}><Card radius="md" withBorder w="min(100%, 650px)" p={{base:'lg',sm:'xl'}}><Stack gap="lg"><div style={{fontSize:25}}><ComicoreWordmark/></div>{children}</Stack></Card></Center>}
+function Layout({children}){return <Center mih="100dvh" p="md" className="comicore-auth-background"><Card className="comicore-auth-card" radius="md" withBorder w="min(100%, 650px)" p={{base:'lg',sm:'xl'}}><Stack gap="lg"><div style={{fontSize:25}}><ComicoreWordmark/></div>{children}</Stack></Card></Center>}
 function KeyField({value,onChange}){return <Stack gap="xs"><PasswordInput label="Comic Vine API key" placeholder="Paste your API key" value={value} onChange={e=>onChange(e.currentTarget.value)} autoComplete="off"/><Anchor href={CV} target="_blank" rel="noopener noreferrer" size="sm">Get a Comic Vine API key <ExternalLink size={13}/></Anchor></Stack>}
 export function SetupGate({children}){
  const [status,S]=useState(null),[step,Step]=useState(0),[pw,Pw]=useState(''),[confirm,C]=useState(''),[key,K]=useState(''),[busy,B]=useState(false),[error,E]=useState(''),[message,M]=useState(''),[user,U]=useState('admin');

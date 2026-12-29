@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {transferRetryKey,retryRequest,retryTransfers} from '../frontend/src/retry-transfers.mjs';
+const batch={id:'f1',filename:'Fixture Bundle.zip',target:{kind:'bundle',publisher:'Fixture',series:'Fixture Bundle',number:'bundle',release_page:'https://example.invalid/bundle'}};
+const single={id:'f2',filename:'Fixture #1.cbz',target:{publisher:'Fixture',series:'Fixture',number:'1'}};
+assert.deepEqual(retryRequest(batch),['/api/source-releases/download',{page:'https://example.invalid/bundle'}]);
+assert.deepEqual(retryRequest(single),['/api/downloads/getcomics',{publisher:'Fixture',series:'Fixture',number:'1'}]);
+assert.equal(transferRetryKey({...batch,target:{...batch.target,release_page:''}}),null);
+assert.equal(transferRetryKey({...batch,id:'duplicate'}),transferRetryKey(batch));
+const calls=[],added=[];
+let r=await retryTransfers([batch,single],async (...args)=>{calls.push(args);return calls.length===1?{id:'new-job'}:{state:'unavailable',message:'No verified direct link'}},j=>added.push(j.id));
+assert.equal(r.queued,1);assert.equal(r.failed,1);assert.match(r.notice,/No verified direct link/);assert.deepEqual(added,['new-job']);
+r=await retryTransfers([batch,single],async()=>{throw Error('Download queue is full')});assert.equal(r.remaining,1);assert.match(r.notice,/queue is full/i);
+console.log('PASS: bundle retry uses verified release endpoint; single retry unchanged; duplicates keyed correctly, errors and queue-full reported.');
+assert.equal(transferRetryKey({...batch,blocklisted:true}),null);
+let blockedCalls=0;
+r=await retryTransfers([{...batch,blocklisted:true}],async()=>{blockedCalls++;return {id:'unexpected'}});
+assert.equal(blockedCalls,0);assert.equal(r.failed,1);
+console.log('PASS: blocklisted bundle cannot be retried from download history.');

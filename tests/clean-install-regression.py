@@ -7,8 +7,10 @@ assert server.DB.exists() and server.INDEX_ERROR is None
 url='https://getcomics.org/marvel/fixture-galaxy-1-2026/'
 stamp=email.utils.formatdate(time.time(),usegmt=True)
 rss=f'<rss><channel><item><title>Fixture Galaxy #1 (2026)</title><link>{url}</link><category>0-day</category><pubDate>{stamp}</pubDate></item><item><title>Fixture Galaxy Collection (2026)</title><link>https://getcomics.org/marvel/fixture-collection/</link><pubDate>{stamp}</pubDate></item></channel></rss>'.encode()
-assert len(source_releases.parse(rss))==1
-source_releases.CACHE.write_text(json.dumps({'updated':int(time.time()),'channel':source_releases.FEED,'items':source_releases.parse(rss)}))
+parsed=source_releases.parse(rss)
+assert len(parsed)==2 and {x['kind'] for x in parsed}=={'issue','collection'},parsed
+# Parser classifies collected editions separately; feed never exposes them.
+source_releases.CACHE.write_text(json.dumps({'updated':int(time.time()),'channel':source_releases.FEED,'items':[x for x in parsed if x['kind']=='issue'],'extras':[x for x in parsed if x['kind']=='bundle']}))
 assert server.source_feed()['items'][0]['publisher']=='Marvel',server.source_feed()
 page_html='<h1>Fixture Galaxy #1 (2026)</h1><p>Fixture Galaxy #1 Language: English | Year: 2026</p><a href="/dls/fixture">Download Now</a>'
 getcomics.fetch=lambda u:page_html if u==url else (_ for _ in ()).throw(RuntimeError('Unexpected fixture URL'))

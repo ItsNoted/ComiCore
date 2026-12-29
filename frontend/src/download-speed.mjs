@@ -23,3 +23,18 @@ export function speedLabel(rate){
   if(rate==null)return 'Measuring…';
   return rate>=1048576?(rate/1048576).toFixed(1)+' MB/s':(rate/1024).toFixed(rate<10240?1:0)+' KB/s';
 }
+
+// SAB reports a number of waiting slots as Downloading. Keep the spotlight
+// on one current NZB transfer, and keep the rest in the compact queue.
+export function partitionTransfers(active) {
+  const candidates=active.filter(j=>j.source==='nzb'&&j.status==='downloading');
+  const current=candidates.find(j=>Number(j.speed)>0)
+    || candidates.find(j=>Number(j.received)>0)
+    || candidates[0];
+  const transferring=active.filter(j=>j.source==='nzb'?j.id===current?.id:['downloading','filing'].includes(j.status));
+  const ids=new Set(transferring.map(j=>j.id));
+  const waiting=active.filter(j=>!ids.has(j.id)).map(j=>
+    j.source==='nzb'&&j.status==='downloading'&&!(Number(j.speed)>0)
+      ?{...j,status:'queued'}:j);
+  return {transferring,waiting};
+}

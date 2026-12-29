@@ -21,6 +21,13 @@ jobs:
           docker run --rm -i --network none -e COMICS_MANUAL_ONLY=1 -e COMICS_HOST=127.0.0.1 -e COMICS_LAN=127.0.0.0/8 --entrypoint python3 ghcr.io/itsnoted/comicore:latest - < tests/clean-install-regression.py
       - name: Discover cover regression
         run: docker run --rm -i --network none --entrypoint python3 ghcr.io/itsnoted/comicore:latest - < tests/discover-cover-regression.py
+      - name: Bundle and library regressions
+        run: |
+          set -e
+          for test in bundle-regression extra-download-regression bundle-preflight-regression bundle-blocklist-regression discover-search-regression home-coverage-regression home-coverage-complete-regression metadata-refresh-regression; do
+            docker run --rm -i --network none -e COMICS_MANUAL_ONLY=1 -e COMICS_HOST=127.0.0.1 -e COMICS_LAN=127.0.0.0/8 --entrypoint python3 ghcr.io/itsnoted/comicore:latest - < "tests/$test.py"
+          done
+          node tests/retry-transfers-regression.mjs
       - name: Container startup regression
         run: sh tests/container-startup.sh ghcr.io/itsnoted/comicore:latest
       - name: Publish tested image

@@ -7,7 +7,7 @@ DATA=BASE/'data'
 DB=DATA/'new-series.sqlite3'
 # Known English-market imprints only. Comic Vine lacks an edition-language field:
 # do not include publishers outside this explicit, conservative scope.
-ENGLISH={'marvel','dccomics','image','darkhorsecomics','dynamiteentertainment','boomstudios','idwpublishing','archiecomics','titancomics','valiantentertainment','valiant','onipress','ahoycomics','madcavestudios','dstlry','vaultcomics','scoutcomics','aftershockcomics','ablaze','humanoids','zenescopeentertainment','fantagraphics','blackmaskstudios','comixology','rocketshipentertainment','americanmythologyproductions','cloverpress','massivepublishing','bloodmooncomics','badideacomics','badidea','magmacomix','opuscomics','alienbooks','keenspot','silverlinecomics','darkplanetcomics'}
+ENGLISH={'ignitionpress','marvel','dccomics','image','darkhorsecomics','dynamiteentertainment','boomstudios','idwpublishing','archiecomics','titancomics','valiantentertainment','valiant','onipress','ahoycomics','madcavestudios','dstlry','vaultcomics','scoutcomics','aftershockcomics','ablaze','humanoids','zenescopeentertainment','fantagraphics','blackmaskstudios','comixology','rocketshipentertainment','americanmythologyproductions','cloverpress','massivepublishing','bloodmooncomics','badideacomics','badidea','magmacomix','opuscomics','alienbooks','keenspot','silverlinecomics','darkplanetcomics'}
 NON_ENGLISH=re.compile(r'(?i)\b(?:spanish|español|castellano|portugu[eê]s|brazilian|french|français|german|deutsch|italian|italiano|japanese|russian|polish|dutch|korean|chinese|turkish|swedish|norwegian|danish|finnish|hindi)\s+(?:edition|version|translation)|\b(?:edici[oó]n|ediç[aã]o|édition|ausgabe|edizione)\b')
 EXCLUDED=re.compile(r'(?i)\b(?:facsimile|omnibus|compendium|trade paperback|deluxe edition|complete collection|ashcan|preview)\b')
 COVER_HOSTS={'comicvine.gamespot.com','comicvine1.cbsistatic.com','comicvine2.cbsistatic.com'}
@@ -115,14 +115,17 @@ def set_backfill(enabled):
     if type(enabled) is not bool:raise ValueError('Choose on or off')
     with conn() as c:c.execute("INSERT OR REPLACE INTO meta VALUES ('auto_backfill',?)",('1' if enabled else '0',))
     return settings()
-def add(id,pub,series,value,backfill=None):
-    enabled=settings()['auto_backfill'] if backfill is None else bool(backfill)
+def add(id,pub,series,value,backfill=None,followed=True):
+    # Register metadata separately from the subscription. Bundle imports
+    # opt out atomically, so no automatic backfill can race registration.
+    enabled=bool(followed) and (settings()['auto_backfill'] if backfill is None else bool(backfill))
     with conn() as c:
         if isinstance(id,str) and id.startswith('gcd:'):
             c.execute('INSERT INTO gcd_added VALUES (?,?,?,?,?,?,?)',(int(id[4:]),pub,series,json.dumps(value,ensure_ascii=False),dt.date.today().isoformat(),int(enabled),int(time.time())+(0 if enabled else 86400)))
-            return
-        c.execute('INSERT INTO added(id,publisher,series,value,followed_on,backfill) VALUES (?,?,?,?,?,?)',(id,pub,series,json.dumps(value,ensure_ascii=False),dt.date.today().isoformat(),int(enabled)))
-        c.execute('INSERT OR REPLACE INTO auto_volume VALUES (?,?)',(id,int(time.time())+(0 if enabled else 86400)))
+        else:
+            c.execute('INSERT INTO added(id,publisher,series,value,followed_on,backfill) VALUES (?,?,?,?,?,?)',(id,pub,series,json.dumps(value,ensure_ascii=False),dt.date.today().isoformat(),int(enabled)))
+            c.execute('INSERT OR REPLACE INTO auto_volume VALUES (?,?)',(id,int(time.time())+(0 if enabled else 86400)))
+        if not followed:c.execute('INSERT OR IGNORE INTO unfollowed VALUES (?,?)',(pub,series))
 
 def folder_name(v):
     s=re.sub(r'[:/\\|<>?*"\x00-\x1f]+',' - ',v['title'])

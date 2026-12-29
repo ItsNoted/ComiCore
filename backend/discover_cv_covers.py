@@ -62,15 +62,28 @@ class ListingCover(getcomics.Page):
 def safe_source_image(url):
  if not isinstance(url,str):return False
  u=urllib.parse.urlsplit(url)
- return u.scheme=='https' and u.netloc=='getcomics.org' and u.path.startswith('/share/uploads/') and not u.query and not u.fragment and pathlib.PurePosixPath(u.path).suffix.lower() in ('.jpg','.jpeg','.png','.webp')
+ return u.scheme=='https' and u.netloc=='getcomics.org' and source_releases.safe_thumb(url)==url
+
+def normalize_source_image(url):
+ # Older listings advertise HTTP image URLs. Upgrade only the exact
+ # first-party origin, validate the decoded safe image path, and never
+ # issue an insecure request or follow an arbitrary redirect.
+ if not isinstance(url,str):return None
+ u=urllib.parse.urlsplit(url)
+ if u.scheme=='http' and u.netloc=='getcomics.org':
+  url=urllib.parse.urlunsplit(u._replace(scheme='https'))
+ return url if safe_source_image(url) else None
 
 def source_cover(item):
  # Only exact release-page metadata and its OG cover; never follow a download link.
  with getcomics.LOCK:
   if getcomics.pause_until()>time.time():return None
   h=ListingCover();h.feed(getcomics.fetch(item['page']))
-  if not getcomics.title_match(' '.join(' '.join(h.h1).split()),item['title'],item['number'],item['year']):return None
-  url=next((a for a in h.images if safe_source_image(a)),None)
+  title=' '.join(' '.join(h.h1).split())
+  if item.get('kind','issue')=='issue':
+   if not getcomics.title_match(title,item['title'],item['number'],item['year']):return None
+  elif comicvine.norm(title)!=comicvine.norm(item['title']):return None
+  url=next((v for a in h.images if (v:=normalize_source_image(a))),None)
   if not url:return None
   req=urllib.request.Request(url,headers={'User-Agent':'Comicore/1.0 (library cover metadata)','Accept':'image/*'})
   try:
@@ -89,6 +102,17 @@ def source_cover(item):
  os.replace(tmp,DIR/name)
  return {'cover':'/api/source-releases/cover/'+name,'source':'GetComics issue listing','image_url':url}
 
+def cover_candidates(data,deferred,source_ready):
+ # Browse defaults to unowned releases. Cover the same full bundle pool
+ # returned to Discover, not a fixed slice dominated by owned titles.
+ candidates=list(data.get('items',[])[:150])+list(data.get('extras',[]))
+ eligible=[i for i in candidates if not i.get('cover') and i['page'] not in deferred
+           and (source_ready or i.get('kind','issue')=='issue')]
+ def priority(i):
+  missing=not bool(i.get('local'));bundle=i.get('kind')=='bundle'
+  return (missing, bundle and i.get('bundle_ready') is not False, not bundle, i.get('listed',0),i['page'])
+ return sorted(eligible,key=priority,reverse=True)
+
 def loop(feed,resolve):
  while True:
   try:
@@ -98,13 +122,14 @@ def loop(feed,resolve):
    source_ready=getcomics.pause_until()<=time.time()
    if not source_ready and not cv_ready:time.sleep(60);continue
    with conn() as c:deferred={r[0] for r in c.execute('SELECT page FROM discover_cover_fallback WHERE retry_at>?',(now,))}
-   item=next((i for i in feed()['items'][:150] if not i.get('cover') and i['page'] not in deferred),None)
+   data=feed();items=cover_candidates(data,deferred,source_ready)
+   item=items[0] if items else None
    if not item:time.sleep(60);continue
    value=None
    if source_ready:
     try:value=source_cover(item)
     except (getcomics.SourceError,urllib.error.HTTPError,OSError,ValueError,UnidentifiedImageError):pass
-   if not value and cv_ready:
+   if not value and cv_ready and item.get('kind','issue')=='issue':
     try:value=cover_for(item,resolve)
     except comicvine.Temporary:time.sleep(60);continue
     except (ValueError,UnidentifiedImageError,OSError,sqlite3.Error,TypeError,KeyError):pass

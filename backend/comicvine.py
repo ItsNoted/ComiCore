@@ -12,7 +12,7 @@ ORIGIN='https://comicvine.gamespot.com/api/'
 # Keep an aggregate rolling budget below the 200-per-resource limit
 # documented by other Comic Vine clients. Never rotate keys to bypass limits.
 HOUR_LIMIT=180
-MIN_REQUEST_INTERVAL=1.0
+MIN_REQUEST_INTERVAL=2.5
 PACE_LOCK=threading.Lock()
 LAST_REQUEST_START=0.0
 LOCK=threading.Lock()
@@ -43,7 +43,7 @@ def request(endpoint,params,publisher_name=None):
     if endpoint not in ('search','issues','volumes') and not re.fullmatch(r'issue/4000-\d+',endpoint):
         raise ValueError('Unsupported provider route')
     # Explicit publisher partition, never rotate keys on errors or throttling.
-    scoped=publisher(publisher_name)=='marvel' and os.environ.get('COMICS_MANUAL_ONLY',os.environ.get('COMICS_TEST_MANUAL_ONLY'))!='1'
+    scoped=publisher(publisher_name)=='marvel' and os.environ.get('COMICS_TEST_MANUAL_ONLY')!='1'
     path=BACKUP_KEY if scoped else KEY
     scope='marvel' if scoped else 'primary'
     if not path.is_file():raise Temporary('Comic Vine key missing for this publisher')
@@ -96,9 +96,32 @@ def request(endpoint,params,publisher_name=None):
 def norm(v):
     v=unicodedata.normalize('NFKD',str(v or '')).casefold()
     return ''.join(c for c in v if c.isalnum())
+def series_aliases(title):
+    title=str(title or '')
+    values=[title,re.sub(r'\s*&\s*',' and ',title),re.sub(r'\band\b','&',title,flags=re.I)]
+    return list(dict.fromkeys(values))
+def title_key(title):
+    return norm(re.sub(r'\s*&\s*',' and ',str(title or '')))
+def volume_search(title,pub=None,cached_only=False):
+    # Cache aliases independently: a negative exact spelling must not
+    # suppress a different provider spelling or a newly indexed release.
+    for alias in series_aliases(title):
+        key=norm(alias)
+        values=cache_get('volume-search',key)
+        if values:
+            matches=[v for v in values if title_key(v.get('name'))==title_key(title)]
+            if matches:return matches
+        if cached_only or cache_get('volume-search-negative-v2',key):continue
+        r=request('search',{'resources':'volume','query':alias,'limit':50,'field_list':'id,name,start_year,publisher,count_of_issues,site_detail_url'},publisher_name=pub)
+        matches=[v for v in r.get('results',[]) if isinstance(v,dict) and title_key(v.get('name'))==title_key(title) and isinstance(v.get('id'),int) and isinstance(v.get('publisher'),dict)]
+        if matches:
+            cache_put('volume-search',key,matches,7*86400)
+            return matches
+        cache_put('volume-search-negative-v2',key,True,6*3600)
+    return None if cached_only else []
 def publisher(v):
     n=norm(v)
-    return {'marvelcomics':'marvel','dc':'dccomics','imagecomics':'image','darkhorse':'darkhorsecomics','boomstudios':'boomstudios'}.get(n,n)
+    return {'badbugmidnight':'badbugmedia','marvelcomics':'marvel','malibugraphics':'malibu','malibucomics':'malibu','dc':'dccomics','imagecomics':'image','darkhorse':'darkhorsecomics','boomstudios':'boomstudios','dynamite':'dynamiteentertainment','madcave':'madcavestudios','idw':'idwpublishing','titan':'titancomics','archie':'archiecomics','boom':'boomstudios'}.get(n,n)
 def clean_series(s):
     s=str(s or '').strip()
     years=re.findall(r'\(((?:18|19|20)\d{2})(?:\s*[-–]\s*(?:18|19|20)\d{2})?\)',s)
@@ -107,6 +130,7 @@ def clean_series(s):
     s=re.sub(r'\s+v(?:ol(?:ume)?\.?)?\s*0*\d+\s*$','',s,flags=re.I)
     return s.strip(' -_'),year
 def number(v):
+    if str(v or '').strip() in ('1/2','½'):return '0.5'
     m=re.fullmatch(r'0*(\d+)(?:\.(\d+))?',str(v or '').strip())
     if not m:return None
     return str(int(m[1]))+('.'+m[2].rstrip('0') if m[2] and m[2].rstrip('0') else '')
@@ -263,18 +287,15 @@ def resolve_owned_volume(rows,candidates,cached_only=False):
     return None
 
 def series_gaps(rows,cached_only=False,volume=None):
+    if not rows and not volume:return {'state':'unchecked'}
     if not KEY.is_file():return {'state':'unconfigured'}
     s,sy=clean_series(rows[0]['series']) if rows else (volume['name'],int(volume['start_year']));pub=publisher(rows[0]['publisher'] if rows else volume['publisher']['name'])
     if not s or len(s)>150 or pub in ('extras','doubles','unknown','unorganized'):
         return {'state':'unmatched'}
     if not cached_only and not LOCK.acquire(timeout=18):return {'state':'temporary'}
     try:
-        volumes=[volume] if volume else cache_get('volume-search',norm(s))
-        if volumes is None:
-            if cached_only:return {'state':'unchecked'}
-            resp=request('search',{'resources':'volume','query':s,'limit':50,'field_list':'id,name,start_year,publisher,count_of_issues'},publisher_name=pub)
-            volumes=[x for x in resp.get('results',[]) if isinstance(x,dict) and norm(x.get('name'))==norm(s) and isinstance(x.get('id'),int) and isinstance(x.get('publisher'),dict)]
-            cache_put('volume-search',norm(s),volumes,90*86400 if volumes else 7*86400)
+        volumes=[volume] if volume else volume_search(s,pub,cached_only)
+        if volumes is None:return {'state':'unchecked'}
         candidates=[v for v in volumes if publisher(v['publisher'].get('name'))==pub and (not sy or str(v.get('start_year'))==str(sy))]
         if len(candidates)!=1:
             resolved=resolve_owned_volume(rows,candidates,cached_only) if len(candidates)>1 and not volume else None
@@ -332,11 +353,7 @@ def exact_volume(series,pub):
     key=norm(name)
     if not LOCK.acquire(timeout=18):raise Temporary('Comic Vine busy')
     try:
-        volumes=cache_get('volume-search',key)
-        if volumes is None:
-            r=request('search',{'resources':'volume','query':name,'limit':50,'field_list':'id,name,start_year,publisher,count_of_issues,site_detail_url'},publisher_name=pub)
-            volumes=[v for v in r.get('results',[]) if isinstance(v,dict) and norm(v.get('name'))==key and isinstance(v.get('id'),int) and isinstance(v.get('publisher'),dict)]
-            cache_put('volume-search',key,volumes,90*86400 if volumes else 7*86400)
+        volumes=volume_search(name,pub) or []
         matches=[v for v in volumes if publisher(v['publisher'].get('name'))==publisher(pub) and str(v.get('start_year'))==str(year)]
         return matches[0] if len(matches)==1 else None
     finally:LOCK.release()

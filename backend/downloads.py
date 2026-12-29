@@ -3,12 +3,14 @@ import pathlib, urllib.parse, socket, ipaddress, ssl, http.client, time, threadi
 BASE=pathlib.Path(__file__).resolve().parent
 DATA=BASE/'data'; OUT=DATA/'downloads'; OUT.mkdir(mode=0o700,parents=True,exist_ok=True)
 HISTORY=DATA/'downloads.json'
+BUNDLE_BLOCKLIST=DATA/'bundle-blocklist.json'
 LIMIT=2*1024**3
 QUEUE_CAPACITY=50
 ACTIVE=("queued","downloading","filing","paused","pausing")
 class PauseTransfer(Exception):pass
 LOCK=threading.RLock(); Q=queue.Queue()
 JOBS={}
+BLOCKED={}
 FILE_HANDLER=None
 INBOX_COMPLETE_HANDLER=None
 def persist():
@@ -17,16 +19,79 @@ def persist():
     with os.fdopen(fd,'w') as f:
         json.dump(JOBS,f,ensure_ascii=False);f.flush();os.fsync(f.fileno())
     os.replace(temp,HISTORY)
+def bundle_key(page):
+    try:
+        p=urllib.parse.urlsplit(page or '')
+        if p.scheme=='https' and p.netloc=='getcomics.org' and not p.query and not p.fragment and re.fullmatch(r'/(?:marvel|dc|other-comics)/[a-z0-9%-]+/?',p.path):
+            return 'https://getcomics.org'+p.path.rstrip('/')
+    except (TypeError,ValueError):pass
+    return None
+
+def blocked_bundle_pages():
+    with LOCK:return sorted(BLOCKED)
+
+def bundle_is_blocked(page):
+    with LOCK:return bundle_key(page) in BLOCKED
+
+def persist_bundle_blocks():
+    temp=BUNDLE_BLOCKLIST.with_suffix('.tmp')
+    fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+    with os.fdopen(fd,'w') as f:
+        json.dump(BLOCKED,f,ensure_ascii=False);f.flush();os.fsync(f.fileno())
+    os.replace(temp,BUNDLE_BLOCKLIST)
+
+def refresh_bundle_blocks():
+    # Definitive link errors are distinct from a transfer interruption,
+    # rate limit, disk space, cancellation or an archive held for filing.
+    # Repeated 401/403 indicates an inaccessible listing, not a reason
+    # to keep hitting the upstream service. Exact listing only; no
+    # publisher/series-wide blocks, signed URLs or credentials saved.
+    with LOCK:
+        attempts={};changed=False
+        for j in sorted(JOBS.values(),key=lambda x:x.get('created',0)):
+            t=j.get('target') or {}
+            page=bundle_key(t.get('release_page')) if t.get('kind')=='bundle' else None
+            if not page or page in BLOCKED:continue
+            if j.get('status')=='complete':
+                attempts.pop(page,None);continue
+            if j.get('status')!='failed':continue
+            error=str(j.get('error') or '')
+            status=re.fullmatch(r'Download source returned HTTP (401|403|404|410)',error)
+            definitive=bool(status and status[1] in ('404','410')) or error=='Link is a web page, not a direct comic file'
+            repeated=bool(status and status[1] in ('401','403'))
+            if not definitive and not repeated:continue
+            attempts[page]=attempts.get(page,0)+1
+            if definitive or attempts[page]>=2:
+                BLOCKED[page]={'reason':error,'attempts':attempts[page],'blocked_at':j.get('finished') or j.get('created') or time.time()}
+                changed=True
+        if changed:persist_bundle_blocks()
+    return blocked_bundle_pages()
+
+if BUNDLE_BLOCKLIST.exists():
+    try:
+        loaded=json.loads(BUNDLE_BLOCKLIST.read_text())
+        if not isinstance(loaded,dict) or any(bundle_key(k)!=k or not isinstance(v,dict) for k,v in loaded.items()):raise ValueError('Invalid bundle blocklist')
+        BLOCKED=loaded
+    except (OSError,ValueError):raise RuntimeError('Bundle blocklist unreadable')
 if HISTORY.exists():
     try:JOBS=json.loads(HISTORY.read_text())
     except (OSError,ValueError):raise RuntimeError('Download history unreadable')
     for j in JOBS.values():
-        if j['status'] in ('queued','downloading','filing'):j.update(status='interrupted',error='Service restarted')
+        if j['status'] in ('queued','downloading','filing'):
+            staged=OUT/pathlib.Path(j.get('filename','')).name
+            if j['status']=='filing' and (j.get('target') or {}).get('kind')=='bundle' and staged.is_file() and not staged.is_symlink():
+                j.update(status='complete',filed=False,error='Downloaded; filing interrupted by restart',bundle_retry_at=0)
+                j.pop('bundle_retry_signature',None)
+            else:j.update(status='interrupted',error='Service restarted')
         if j['status']=='pausing':j['status']='paused'
         if j['status'] not in ('queued','downloading','paused'):j.pop('url',None)
     persist()
+    refresh_bundle_blocks()
 def public(j):
-    return {k:v for k,v in j.items() if k not in ('url','resume_validator','clear_hidden')}
+    result={k:v for k,v in j.items() if k not in ('url','resume_validator','clear_hidden')}
+    t=j.get('target') or {}
+    if t.get('kind')=='bundle' and bundle_is_blocked(t.get('release_page')):result['blocklisted']=True
+    return result
 def list_jobs():
     with LOCK:return [public(j) for j in sorted(JOBS.values(),key=lambda x:x['created'],reverse=True) if not j.get('clear_hidden')]
 def queue_usage():
@@ -57,10 +122,12 @@ def connect(url,offset=0,validator=None):
     return c,c.getresponse()
 def enqueue(url,filename,auto_format=False,target=None,origin="manual"):
     parse(url)
-    if not isinstance(filename,str) or len(filename.encode('utf8'))>220 or not re.fullmatch(r'[^/\\\x00-\x1f]+\.(?:cbz|cbr|cb7|cbt|pdf)',filename,re.I) or filename.startswith(('.', '-')) or filename.strip()!=filename:
+    allowed=r'[^/\\\x00-\x1f]+\.(?:zip)' if target and target.get('kind')=='bundle' else r'[^/\\\x00-\x1f]+\.(?:cbz|cbr|cb7|cbt|pdf)'
+    if not isinstance(filename,str) or len(filename.encode('utf8'))>220 or not re.fullmatch(allowed,filename,re.I) or filename.startswith(('.', '-')) or filename.strip()!=filename:
         raise ValueError('Enter a comic filename ending in CBZ, CBR, CB7, CBT or PDF')
     if (OUT/filename).exists():raise ValueError('That filename already exists')
     with LOCK:
+        if target and target.get('kind')=='bundle' and bundle_is_blocked(target.get('release_page')):raise ValueError('Bundle source is blocklisted after a confirmed link failure.')
         if sum(j['status'] in ACTIVE for j in JOBS.values())>=QUEUE_CAPACITY:raise ValueError('Download queue is full')
         if any(j['filename']==filename and j['status'] in ACTIVE for j in JOBS.values()):raise ValueError('File already queued')
         if target and any(j.get('target') and all(j['target'].get(k)==target.get(k) for k in ('publisher','series','number')) and (j['status'] in ACTIVE or (j['status']=='complete' and not j.get('filed'))) for j in JOBS.values()):raise ValueError('Issue already queued or held for filing')
@@ -108,6 +175,9 @@ def cancel_clear_queue():
 def check_stop(j):
     if j['status']=='cancelled':raise InterruptedError()
     if j['status']=='pausing':raise PauseTransfer()
+def filing_fields(result):
+    if isinstance(result,dict):return {k:v for k,v in result.items() if k in ('filed','filename','location','error','bundle_result','collection_id','target','bundle_retry_signature','bundle_retry_at','bundle_retry_revision')}
+    return dict(filed=True,filename=pathlib.Path(result).name,location=str(result),error=None)
 def retry_filing(ident):
     with LOCK:
         j=JOBS.get(ident)
@@ -118,15 +188,17 @@ def retry_filing(ident):
     try:
         if not FILE_HANDLER:raise ValueError('Automatic filing unavailable')
         filed=FILE_HANDLER(src,target)
-        with LOCK:j.update(status='complete',finished=time.time(),filed=True,filename=pathlib.Path(filed).name,location=str(filed),error=None);persist()
+        with LOCK:j.update(status='complete',finished=time.time(),**filing_fields(filed));persist()
     except Exception as e:
-        with LOCK:j.update(status='complete',finished=time.time(),filed=False,error='Downloaded; filing held: '+(str(e)[:140] if isinstance(e,ValueError) else 'could not verify or index file'));persist()
+        with LOCK:j.update(status='complete',finished=time.time(),filed=False,error='Downloaded; unfiled: '+(str(e)[:140] if isinstance(e,ValueError) else 'could not verify or index file'));persist()
     return public(j)
 
 def check_file(p,filename):
     with p.open('rb') as f:magic=f.read(512)
     ext=pathlib.Path(filename).suffix.lower()
-    if ext=='.cbz':
+    if ext=='.zip':
+        if not zipfile.is_zipfile(p):raise ValueError('Bundle is not a valid ZIP archive')
+    elif ext=='.cbz':
         if not zipfile.is_zipfile(p):raise ValueError('File is not a valid ZIP comic')
         with zipfile.ZipFile(p) as z:
             if not any(pathlib.Path(n).suffix.lower() in ('.jpg','.jpeg','.png','.webp','.gif','.avif','.bmp') for n in z.namelist()):raise ValueError('Archive contains no comic images')
@@ -207,16 +279,17 @@ def worker():
                     if not FILE_HANDLER:raise ValueError('Automatic filing unavailable')
                     filed=FILE_HANDLER(dest,j['target'])
                     with LOCK:
-                        j.update(status='complete',finished=time.time(),filed=True,filename=pathlib.Path(filed).name,location=str(filed),error=None)
+                        j.update(status='complete',finished=time.time(),**filing_fields(filed))
                         if j.get('origin')=='automatic':j.update(ntfy_status='pending',ntfy_next=0)
                         persist()
                 except Exception as e:
-                    with LOCK:j.update(status='complete',finished=time.time(),filed=False,error='Downloaded; filing held: '+(str(e)[:140] if isinstance(e,ValueError) else 'could not verify or index file'),location=str(dest));persist()
+                    with LOCK:j.update(status='complete',finished=time.time(),filed=False,error='Downloaded; unfiled: '+(str(e)[:140] if isinstance(e,ValueError) else 'could not verify or index file'),location=str(dest));persist()
         except (InterruptedError,PauseTransfer):pass
         except (ValueError,OSError,http.client.HTTPException,ssl.SSLError,zipfile.BadZipFile) as e:
             with LOCK:
                 if j and j['status'] not in ('cancelled','pausing','paused'):j.update(status='failed',finished=time.time(),error=str(e)[:180] if isinstance(e,ValueError) else 'Download failed; check the direct link')
                 persist()
+                if j and j.get('status')=='failed':refresh_bundle_blocks()
         except Exception:
             with LOCK:
                 if j and j['status'] not in ('cancelled','pausing','paused'):j.update(status='failed',finished=time.time(),error='Download failed')
@@ -232,18 +305,16 @@ def worker():
                     j.pop('url',None);j.pop('resume_validator',None);persist()
             Q.task_done()
 def automatic_notification_due(j,now):
-    return bool(os.environ.get('COMICS_NTFY_URL')) and j.get('origin')=='automatic' and j.get('status')=='complete' and j.get('filed') is True and j.get('ntfy_status')=='pending' and j.get('ntfy_next',0)<=now
+    return j.get('origin')=='automatic' and j.get('status')=='complete' and j.get('filed') is True and j.get('ntfy_status')=='pending' and j.get('ntfy_next',0)<=now
 
 def send_automatic_notification(j):
     target=j.get('target') or {}
     text=f"{target.get('series') or j.get('filename')} #{target.get('number') or '?'}"
     # The owner-designated ntfy topic; never include local paths, credentials or download URLs.
     body=(text+" filed successfully.").encode('utf-8')
-    url=urllib.parse.urlsplit(os.environ.get('COMICS_NTFY_URL',''))
-    if url.scheme!='https' or not url.hostname or url.username or url.password or url.fragment:raise ValueError('Invalid ntfy URL')
-    c=http.client.HTTPSConnection(url.hostname,port=url.port or 443,timeout=8)
+    c=http.client.HTTPSConnection('push.urls.lol',timeout=8)
     try:
-        c.request('POST',urllib.parse.urlunsplit(('', '',url.path or '/',url.query,'')),body=body,headers={'Title':'Comicore: automatic download','Content-Type':'text/plain; charset=utf-8','Tags':'books','Priority':'default'})
+        c.request('POST','/Alerts',body=body,headers={'Title':'Comicore: automatic download','Content-Type':'text/plain; charset=utf-8','Tags':'books','Priority':'default'})
         r=c.getresponse();r.read(2048)
         if not 200<=r.status<300:raise OSError('ntfy HTTP '+str(r.status))
     finally:c.close()

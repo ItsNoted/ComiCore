@@ -16,3 +16,11 @@
 .discover-modal-main{display:grid;grid-template-columns:minmax(130px,220px) 1fr;gap:20px;align-items:start}
 .discover-modal-main .discover-poster-image{max-width:220px}
 @media(max-width:767px){.discover-shell{padding-top:17px!important}.discover-heading{font-size:23px}.discover-search{max-width:none;flex-basis:100%}.discover-select,.discover-sort{flex:1;width:auto;min-width:0}.discover-toolbar .mantine-SegmentedControl-root{width:100%}.discover-title{font-size:12px!important}.discover-poster-card{padding:7px!important}.discover-modal-main{grid-template-columns:1fr;gap:12px}.discover-modal-main .discover-poster-image{max-width:165px;margin:auto}.discover-toolbar input{font-size:16px!important}}
+
+/* In-place transfer status beneath Discover card actions. */
+.discover-card-actions{width:100%;min-width:0}
+.discover-card-progress{display:grid;gap:3px;margin-top:4px}
+.discover-card-progress .mantine-Progress-root{background:#403326}
+.discover-card-message{margin-top:4px;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.discover-card-actions .mantine-Button-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:767px){.discover-card-actions .mantine-Button-root{padding-inline:6px;font-size:11px}}

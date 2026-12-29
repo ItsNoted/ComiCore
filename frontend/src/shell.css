@@ -197,6 +197,7 @@
   }
 }
 
+.queue-inline{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0}.queue-inline>span{color:var(--muted-foreground);font-size:12px;white-space:nowrap}.queue-inline .new-series-tabs{flex-wrap:wrap}@media(max-width:750px){.queue-inline{gap:5px}.queue-inline>span{font-size:11px}}
 
 /* Desktop search uses all remaining toolbar width; filters keep compact sizes. */
 @media(min-width:1051px){
@@ -205,4 +206,15 @@
   .comicore-app .comicore-browse-header .filter-select{width:clamp(150px,16vw,270px)!important;flex:0 1 auto}
   .comicore-app .comicore-browse-header .filter-row>.filter-select:nth-child(2),
   .comicore-app .comicore-browse-header .filter-row>.filter-select:nth-child(3){width:clamp(135px,12vw,190px)!important}
+}
+
+.comicore-nav-icon{position:relative;display:flex;align-items:center;justify-content:center}.comicore-nav-count{font-size:10px;line-height:1;min-width:20px;padding-inline:5px}.comicore-nav-count.compact-count{position:absolute;top:-7px;right:-11px;min-width:16px;height:16px;padding-inline:4px;font-size:9px;color:#1b1510;background:#e6b873;border:1px solid #161719}.comicore-sidebar .comicore-nav-link:has(.compact-count){overflow:visible}
+
+/* Keep the Downloads heading intact and give mobile navigation its own row. */
+@media(max-width:750px){
+  .downloads-submenu{display:flex;flex-direction:column;align-items:stretch;gap:10px;margin:16px 0 12px}
+  .downloads-submenu>h2{font-size:18px;flex:none;overflow:visible;text-overflow:clip}
+  .downloads-submenu>.queue-inline{width:100%;justify-content:stretch}
+  .downloads-submenu .new-series-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%;gap:4px;flex-wrap:nowrap}
+  .downloads-submenu .new-series-tabs>button{width:100%;min-width:0;max-width:100%;white-space:nowrap;font-size:clamp(11px,3.3vw,14px);padding-inline:4px}
 }

@@ -34,10 +34,24 @@ def series_identity(pub,series,canonical=None,c=None):
     finally:
         if own:c.close()
 def issue_numbers(raw):
+    if str(raw or '').strip() in ('1/2','½'):return ('0.5',None)
     # GCD prints the run number followed by an optional legacy number.
     # Do not parse edition labels, ranges or arbitrary parenthetical text.
     m=re.fullmatch(r'([0-9]+(?:\.[0-9]+)?)(?:\s*\(([0-9]+)\))?',str(raw or '').strip())
     return (cv.number(m[1]),cv.number(m[2])) if m else (None,None)
+
+def catalog_number_rows(rows):
+    # GCD can record a misprinted issue number alongside its actual number,
+    # e.g. two #5 entries, one numbered 5 (4). Use the distinct alternate
+    # only where the primary is duplicated and that alternate is unoccupied.
+    parsed=[(r,*issue_numbers(r['number'])) for r in rows]
+    counts={}
+    for _,n,_ in parsed:
+        if n:counts[n]=counts.get(n,0)+1
+    alternate_counts={}
+    for _,n,a in parsed:
+        if n and a and counts.get(n,0)>1 and a not in counts:alternate_counts[a]=alternate_counts.get(a,0)+1
+    return [(r,a if n and a and counts.get(n,0)>1 and alternate_counts.get(a)==1 else n,a) for r,n,a in parsed]
 
 def number_aliases(pairs,catalog):
     values={}
@@ -55,8 +69,7 @@ def gaps(pub,series,rows,canonical=None,c=None):
         data=c.execute('SELECT id,number,title,key_date,on_sale_date,on_sale_uncertain,volume FROM issue WHERE series_id IN ('+','.join('?' for _ in ids)+')',ids).fetchall()
         if not data:return None
         catalog={};unknown=0;pairs=[]
-        for r in data:
-            n,legacy=issue_numbers(r['number'])
+        for r,n,legacy in catalog_number_rows(data):
             if n is None or n in catalog:unknown+=1;continue
             catalog[n]=r;pairs.append((n,legacy))
         aliases=number_aliases(pairs,catalog)
@@ -117,7 +130,8 @@ def release_count(item):
             volumes=c.execute('SELECT * FROM series WHERE id=?',(exact['series_id'],)).fetchall()
         else:
             if not num.isdigit() or int(num)<=1:return None
-            volumes=c.execute('SELECT * FROM series WHERE publisher_key=? AND normalized=? AND current=1 AND year_uncertain=0 AND year<=?',(publisher(pub),cv.norm(item['title']),int(item['year']))).fetchall()
+            aliases=list(dict.fromkeys(cv.norm(t) for t in cv.series_aliases(item['title'])))
+            volumes=c.execute('SELECT * FROM series WHERE publisher_key=? AND normalized IN ('+','.join('?' for _ in aliases)+') AND current=1 AND year_uncertain=0 AND year<=?',(publisher(pub),*aliases,int(item['year']))).fetchall()
         for v in volumes:
             numbers=set();observed=False;previous=False
             for r in c.execute('SELECT number,key_date,on_sale_date,on_sale_uncertain FROM issue WHERE series_id=?',(v['id'],)):
@@ -140,8 +154,7 @@ def registered_gaps(value,rows,recent=None):
         v=c.execute('SELECT * FROM series WHERE id=?',(value['gcd_id'],)).fetchone()
         if not v or cv.norm(v['name'])!=cv.norm(value['title']) or publisher(v['publisher'])!=publisher(value['publisher']) or v['year']!=value['start_year']:return {'state':'unmatched'}
         catalog={};pairs=[]
-        for r in c.execute('SELECT * FROM issue WHERE series_id=?',(v['id'],)):
-            num,legacy=issue_numbers(r['number'])
+        for r,num,legacy in catalog_number_rows(c.execute('SELECT * FROM issue WHERE series_id=?',(v['id'],)).fetchall()):
             if not num:continue
             pairs.append((num,legacy))
             if num in catalog:continue
