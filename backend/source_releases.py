@@ -1,6 +1,8 @@
 """Read the publisher's public release RSS; metadata only, never follow file links."""
 import datetime as dt, email.utils, json, os, pathlib, re, tempfile, time, urllib.request, urllib.error, urllib.parse, xml.etree.ElementTree as ET, sqlite3
 import getcomics
+import release_notifications
+import logging
 import threading
 from html.parser import HTMLParser
 BASE=pathlib.Path(__file__).resolve().parent
@@ -40,7 +42,15 @@ def parse(body):
         try:listed=int(email.utils.parsedate_to_datetime(i.findtext('pubDate')).timestamp())
         except (TypeError,ValueError,OverflowError):continue
         if not 0<listed<=time.time()+3600:continue
-        items.append({'title':name,'number':num,'year':year or dt.datetime.fromtimestamp(listed,dt.timezone.utc).year,'listed':listed,'page':page,'tags':tags,'kind':kind})
+        # Explicit RSS media thumbnails belong to this exact item. Never
+        # treat arbitrary article hyperlinks or enclosure downloads as covers.
+        thumbnails=[]
+        for element in i:
+            if element.tag=='{http://search.yahoo.com/mrss/}thumbnail' or (element.tag=='{http://search.yahoo.com/mrss/}content' and (element.get('medium')=='image' or str(element.get('type','')).startswith('image/'))):
+                if thumb:=safe_thumb(element.get('url')):thumbnails.append(thumb)
+        item={'title':name,'number':num,'year':year or dt.datetime.fromtimestamp(listed,dt.timezone.utc).year,'listed':listed,'page':page,'tags':tags,'kind':kind}
+        if thumbnails:item['search_cover']=thumbnails[0]
+        items.append(item)
     return items
 
 def refresh():
@@ -69,6 +79,8 @@ def refresh():
     with tempfile.NamedTemporaryFile('w',dir=CACHE.parent,delete=False,encoding='utf8') as f:
         json.dump(result,f,ensure_ascii=False);f.flush();os.fsync(f.fileno());name=f.name
     os.replace(name,CACHE)
+    try:release_notifications.observe(d,result)
+    except (OSError,ValueError,sqlite3.Error):logging.exception("Release notification recording deferred")
     return result
 
 def bundle_range(item):
@@ -251,10 +263,10 @@ def check_bundle(item):
     return state
 RECENT_BUNDLE_SCAN=CACHE.parent/'recent-bundle-scan.json'
 RECENT_BUNDLE_DISPLAY=50
-RECENT_BUNDLE_MAX=160
-RECENT_BUNDLE_MAX_PAGES=160
+RECENT_BUNDLE_MAX=500
+RECENT_BUNDLE_MAX_PAGES=480
 RECENT_BUNDLE_AGE=540*86400
-RECENT_BUNDLE_SCAN_VERSION=4
+RECENT_BUNDLE_SCAN_VERSION=5
 def small_bundle(item):
     spec=bundle_range(item)
     return bool(item.get('kind')=='bundle' and spec and 2<=len(spec['numbers'])<=30)
@@ -273,7 +285,7 @@ def recent_bundle_step():
     now=time.time()
     recent=recent_bundle_items()
     owned_pages=set(registrations()) & {i['page'] for i in recent}
-    goal=min(RECENT_BUNDLE_MAX,max(120,RECENT_BUNDLE_DISPLAY+35+len(owned_pages)))
+    goal=min(RECENT_BUNDLE_MAX,max(240,200+len(owned_pages)))
     if s.get('version')!=RECENT_BUNDLE_SCAN_VERSION:
         # Continue the older bounded scan instead of starting it over.
         s={'page':max(1,int(s.get('page',1))) if s.get('version') else (33 if len(recent)>=20 else 1),'next_at':0,'version':RECENT_BUNDLE_SCAN_VERSION,'goal':goal}
@@ -298,6 +310,11 @@ def recent_bundle_step():
             except urllib.error.HTTPError as e:
                 if e.code in (429,503):getcomics.record_pause(e)
                 s={'page':page,'next_at':max(now+300,getcomics.pause_until())}
+            except ET.ParseError:
+                failures=int(s.get('xml_failures',0))+1
+                # Malformed XML is not a rate-limit signal. Record the skipped
+                # cursor after three spaced failures; never reset on restart.
+                s={'page':page,'next_at':now+300,'xml_failures':failures} if failures<3 else {'page':page+1 if page<RECENT_BUNDLE_MAX_PAGES else 1,'next_at':now+300,'last_malformed_page':page}
             except (OSError,ValueError):s={'page':page,'next_at':now+300}
     s.update(version=RECENT_BUNDLE_SCAN_VERSION,goal=goal)
     with tempfile.NamedTemporaryFile('w',dir=RECENT_BUNDLE_SCAN.parent,delete=False) as f:json.dump(s,f);f.flush();os.fsync(f.fileno());name=f.name

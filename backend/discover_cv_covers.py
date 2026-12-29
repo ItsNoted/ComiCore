@@ -72,18 +72,27 @@ def normalize_source_image(url):
  u=urllib.parse.urlsplit(url)
  if u.scheme=='http' and u.netloc=='getcomics.org':
   url=urllib.parse.urlunsplit(u._replace(scheme='https'))
+ elif u.scheme=='https' and u.netloc in ('i0.wp.com','i1.wp.com','i2.wp.com'):
+  # Verified WordPress image proxy: safe_thumb checks origin, path,
+  # credentials and bounded resize parameters before mapping to origin.
+  if source_releases.safe_thumb(url)!=url:return None
+  url=urllib.parse.urlunsplit(('https','getcomics.org',u.path[len('/getcomics.org'):],'',''))
  return url if safe_source_image(url) else None
 
 def source_cover(item):
  # Only exact release-page metadata and its OG cover; never follow a download link.
  with getcomics.LOCK:
   if getcomics.pause_until()>time.time():return None
-  h=ListingCover();h.feed(getcomics.fetch(item['page']))
-  title=' '.join(' '.join(h.h1).split())
-  if item.get('kind','issue')=='issue':
-   if not getcomics.title_match(title,item['title'],item['number'],item['year']):return None
-  elif comicvine.norm(title)!=comicvine.norm(item['title']):return None
-  url=next((v for a in h.images if (v:=normalize_source_image(a))),None)
+  # Trusted thumbnail metadata from the exact feed/search listing saves
+  # a redundant page request. Otherwise verify its exact heading and OG image.
+  url=normalize_source_image(item.get('search_cover'))
+  if not url:
+   h=ListingCover();h.feed(getcomics.fetch(item['page']))
+   title=' '.join(' '.join(h.h1).split())
+   if item.get('kind','issue')=='issue':
+    if not getcomics.title_match(title,item['title'],item['number'],item['year']):return None
+   elif comicvine.norm(title)!=comicvine.norm(item['title']):return None
+   url=next((v for a in h.images if (v:=normalize_source_image(a))),None)
   if not url:return None
   req=urllib.request.Request(url,headers={'User-Agent':'Comicore/1.0 (library cover metadata)','Accept':'image/*'})
   try:
@@ -106,7 +115,7 @@ def cover_candidates(data,deferred,source_ready):
  # Browse defaults to unowned releases. Cover the same full bundle pool
  # returned to Discover, not a fixed slice dominated by owned titles.
  candidates=list(data.get('items',[])[:150])+list(data.get('extras',[]))
- eligible=[i for i in candidates if not i.get('cover') and i['page'] not in deferred
+ eligible=[i for i in candidates if (not i.get('cover') or normalize_source_image(i.get('cover'))) and i['page'] not in deferred
            and (source_ready or i.get('kind','issue')=='issue')]
  def priority(i):
   missing=not bool(i.get('local'));bundle=i.get('kind')=='bundle'
@@ -114,6 +123,14 @@ def cover_candidates(data,deferred,source_ready):
  return sorted(eligible,key=priority,reverse=True)
 
 def loop(feed,resolve):
+ # Clear only old negative cover lookups once for this normalization revision.
+ # Successful persistent assets and provider-level pause remain untouched.
+ with conn() as c:
+  c.execute('CREATE TABLE IF NOT EXISTS discover_cover_version(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL)')
+  old=c.execute('SELECT version FROM discover_cover_version WHERE id=1').fetchone()
+  if old is None or old[0]<2:
+   c.execute('UPDATE discover_cover_fallback SET retry_at=0 WHERE value IS NULL')
+   c.execute('INSERT OR REPLACE INTO discover_cover_version VALUES (1,2)')
  while True:
   try:
    now=int(time.time())
@@ -121,7 +138,14 @@ def loop(feed,resolve):
    cv_ready=comicvine.KEY.is_file() and not comicvine.cache_get('provider','pause') and not comicvine.cache_get('provider','auth-primary') and used<min(150,comicvine.HOUR_LIMIT-10)
    source_ready=getcomics.pause_until()<=time.time()
    if not source_ready and not cv_ready:time.sleep(60);continue
-   with conn() as c:deferred={r[0] for r in c.execute('SELECT page FROM discover_cover_fallback WHERE retry_at>?',(now,))}
+   with conn() as c:
+    deferred=set()
+    for page,raw in c.execute('SELECT page,value FROM discover_cover_fallback WHERE retry_at>?',(now,)):
+     if raw is None:deferred.add(page);continue
+     try:
+      v=json.loads(raw);name=pathlib.PurePosixPath(v.get('cover','')).name
+      if name and (DIR/name).is_file():deferred.add(page)
+     except (ValueError,TypeError,AttributeError):pass
    data=feed();items=cover_candidates(data,deferred,source_ready)
    item=items[0] if items else None
    if not item:time.sleep(60);continue

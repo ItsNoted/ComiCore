@@ -218,3 +218,14 @@
   .downloads-submenu .new-series-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%;gap:4px;flex-wrap:nowrap}
   .downloads-submenu .new-series-tabs>button{width:100%;min-width:0;max-width:100%;white-space:nowrap;font-size:clamp(11px,3.3vw,14px);padding-inline:4px}
 }
+
+/* Compact Mantine settings and new-release inbox. */
+.comicore-settings-nav>.mantine-NavLink-root{flex:1;min-width:0}
+.comicore-collapsed .comicore-settings-nav{flex-direction:column;align-items:center;gap:2px}
+.comicore-collapsed .comicore-settings-nav>.mantine-NavLink-root{width:100%}
+.comicore-release-inbox{max-width:calc(100vw - 20px)}
+.comicore-settings-page{padding-top:24px!important;max-width:1150px!important;margin-inline:auto}
+.comicore-settings-section{display:grid;grid-template-columns:minmax(150px,1fr) minmax(0,2.3fr);gap:28px;align-items:start}
+.comicore-settings-switch{background:linear-gradient(115deg,#312923,#242326 70%);border-color:#60482e;min-width:0}
+.comicore-settings-switch.is-enabled{background:linear-gradient(115deg,#503018,#2a2522 80%);border-color:#ac6732}
+@media(max-width:750px){.comicore-settings-page{padding-top:18px!important}.comicore-settings-section{grid-template-columns:1fr;gap:12px}.comicore-settings-switch{padding:12px}}

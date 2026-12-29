@@ -51,3 +51,15 @@ for url in ('http://evil.example/share/uploads/fixture.jpg','http://user@getcomi
  assert discover_cv_covers.normalize_source_image(url) is None,url
 assert not discover_cv_covers.safe_source_image('http://getcomics.org/share/uploads/fixture.jpg')
 print('PASS: exact first-party HTTP cover metadata upgrades to HTTPS; insecure, foreign, unsafe or credentialed targets rejected.')
+# WordPress image proxy OG values were being rejected for newly scanned bundles.
+# Strict proxy validation, exact origin mapping and retry of uncached external images.
+url='https://i0.wp.com/getcomics.org/share/uploads/fixture.jpg?fit=400%2C615&ssl=1'
+assert discover_cv_covers.normalize_source_image(url)=='https://getcomics.org/share/uploads/fixture.jpg'
+for bad in ('https://i0.wp.com/evil.example/share/uploads/fixture.jpg?fit=400%2C615&ssl=1','https://i0.wp.com/getcomics.org/share/uploads/../hidden.jpg','https://i0.wp.com/getcomics.org/share/uploads/fixture.jpg?token=secret','http://i0.wp.com/getcomics.org/share/uploads/fixture.jpg','https://i0.wp.com/getcomics.org/share/uploads/fixture.zip'):
+ assert discover_cv_covers.normalize_source_image(bad) is None,bad
+from email.utils import formatdate
+rss=f'<rss xmlns:media="http://search.yahoo.com/mrss/"><channel><item><title>Fixture Pack #1 – 2 (2026)</title><link>https://getcomics.org/other-comics/fixture-pack/</link><pubDate>{formatdate(time.time(),usegmt=True)}</pubDate><media:thumbnail url="{url.replace("&","&amp;")}"/></item></channel></rss>'
+entry=source_releases.parse(rss.encode())[0];assert entry['search_cover']==url
+assert discover_cv_covers.cover_candidates({'extras':[{**entry,'cover':url}]},set(),True)
+assert not discover_cv_covers.cover_candidates({'extras':[{**entry,'cover':'/api/source-releases/cover/'+'a'*32+'.webp'}]},set(),True)
+print('PASS: validated WordPress image proxy maps to first-party cover, explicit RSS media thumbnails preserved, and remote cover fields remain eligible for durable local caching.')

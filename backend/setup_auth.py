@@ -41,7 +41,7 @@ def create_session(handler):
 def status(handler):
     if not ENABLED:return {'enabled':False,'complete':True,'authenticated':True}
     d=read();a=authenticated(handler)
-    return {'enabled':True,'complete':bool(d.get('complete')),'password_configured':bool(d.get('password_hash')),'authenticated':a,'cv_configured':bool(comicvine.KEY.is_file()) if a else False}
+    return {'enabled':True,'complete':bool(d.get('complete')),'password_configured':bool(d.get('password_hash')),'authenticated':a,'cv_configured':bool(comicvine.KEY.is_file()) if a else False,'cv_connection':comicvine.connection_status() if a else 'not-configured'}
 def action(handler,path,d):
     if path=='/api/setup/login':
         with LOCK:

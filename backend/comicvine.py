@@ -15,6 +15,7 @@ HOUR_LIMIT=180
 MIN_REQUEST_INTERVAL=2.5
 PACE_LOCK=threading.Lock()
 LAST_REQUEST_START=0.0
+LAST_SUCCESS_RECORD={}
 LOCK=threading.Lock()
 class Temporary(Exception):pass
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -49,6 +50,7 @@ def request(endpoint,params,publisher_name=None):
     if not path.is_file():raise Temporary('Comic Vine key missing for this publisher')
     key=path.read_text().strip()
     if not re.fullmatch(r'[A-Za-z0-9]{24,100}',key):raise Temporary('Comic Vine key invalid')
+    key_stamp=path.stat().st_mtime_ns
     global LAST_REQUEST_START
     # Every network request shares pacing, including background and manual work.
     with PACE_LOCK:
@@ -75,6 +77,11 @@ def request(endpoint,params,publisher_name=None):
         if d.get('status_code')!=1:
             cache_put('provider','pause',True,300)
             raise Temporary('Comic Vine API unavailable')
+        if LAST_SUCCESS_RECORD.get(scope,(0,0))[0]!=key_stamp or now-LAST_SUCCESS_RECORD.get(scope,(0,0))[1]>300:
+            try:
+                cache_put('provider','connected-'+scope,{'key_stamp':key_stamp,'at':now},365*86400)
+                LAST_SUCCESS_RECORD[scope]=(key_stamp,now)
+            except (OSError,sqlite3.Error):pass
         return d
     except urllib.error.HTTPError as e:
         if e.code==401:cache_put('provider','auth-'+scope,True,3600)
@@ -92,6 +99,14 @@ def request(endpoint,params,publisher_name=None):
         raise Temporary('Comic Vine unavailable') from None
     except (urllib.error.URLError,TimeoutError,OSError,ValueError):
         raise Temporary('Comic Vine unavailable') from None
+
+def connection_status():
+    if not KEY.is_file():return 'not-configured'
+    if cache_get('provider','auth-primary'):return 'unavailable'
+    if cache_get('provider','pause'):return 'temporarily-unavailable'
+    confirmed=cache_get('provider','connected-primary')
+    if isinstance(confirmed,dict) and confirmed.get('key_stamp')==KEY.stat().st_mtime_ns:return 'connected'
+    return 'configured'
 
 def norm(v):
     v=unicodedata.normalize('NFKD',str(v or '')).casefold()
@@ -121,7 +136,7 @@ def volume_search(title,pub=None,cached_only=False):
     return None if cached_only else []
 def publisher(v):
     n=norm(v)
-    return {'badbugmidnight':'badbugmedia','marvelcomics':'marvel','malibugraphics':'malibu','malibucomics':'malibu','dc':'dccomics','imagecomics':'image','darkhorse':'darkhorsecomics','boomstudios':'boomstudios','dynamite':'dynamiteentertainment','madcave':'madcavestudios','idw':'idwpublishing','titan':'titancomics','archie':'archiecomics','boom':'boomstudios'}.get(n,n)
+    return {'badbugmidnight':'badbugmedia','westernpublishing':'western','antarticpress':'antarcticpress','actionlab':'actionlabcomics','londonnight':'londonnightstudios','aammarkosia':'markosiapublishing','marvelcomics':'marvel','malibugraphics':'malibu','malibucomics':'malibu','dc':'dccomics','imagecomics':'image','darkhorse':'darkhorsecomics','boomstudios':'boomstudios','dynamite':'dynamiteentertainment','madcave':'madcavestudios','idw':'idwpublishing','titan':'titancomics','archie':'archiecomics','boom':'boomstudios'}.get(n,n)
 def clean_series(s):
     s=str(s or '').strip()
     years=re.findall(r'\(((?:18|19|20)\d{2})(?:\s*[-–]\s*(?:18|19|20)\d{2})?\)',s)

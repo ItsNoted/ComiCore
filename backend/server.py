@@ -16,6 +16,7 @@ import new_series
 import gcd_provider
 import gcd_local
 import source_releases
+import release_notifications
 import discover_cv_covers
 import library_health
 import bundle_import
@@ -265,6 +266,10 @@ def bundle_plan(item):
             def catalog(v):
                 dates={};actuals={};label_years={}
                 entries=gcd_local.catalog_number_rows(c.execute('SELECT number,key_date,on_sale_date FROM issue WHERE series_id=?',(v['id'],)).fetchall())
+                entries=list(entries)
+                date_end=spec['end_year']
+                if whole and spec['year']==spec['end_year'] and {n for _,n,_ in entries}==wanted:
+                    date_end=max([date_end]+[int(str(r[k])[:4]) for r,_,_ in entries for k in ('key_date','on_sale_date') if re.match(r'^(?:18|19|20)\d{2}',str(r[k] or ''))])
                 for r,n,_ in entries:
                     if not n:continue
                     if n in dates:return None
@@ -289,11 +294,11 @@ def bundle_plan(item):
                     street=gcd_local.valid_date(r['on_sale_date'])
                     if street and re.fullmatch(r'(?:18|19|20)\d{2}-01-0[1-7]',street):
                         prior=str(int(street[:4])-1)
-                        if spec['year']<=int(prior)<=spec['end_year'] and prior not in options:
+                        if spec['year']<=int(prior)<=date_end and prior not in options:
                             options.add(prior);label_years[n]=[prior]
                     if re.fullmatch(r'(?:18|19|20)\d{2}-(?:11|12)-\d{2}',cover):
                         following=str(int(cover[:4])+1)
-                        if spec['year']<=int(following)<=spec['end_year'] and following not in options:
+                        if spec['year']<=int(following)<=date_end and following not in options:
                             options.add(following);label_years[n]=[following]
                 if any(not dates[n] or n not in actuals for n in dates):
                     cvdates=cached_bundle_cv_dates(v['name'],v['publisher'],v['year'])
@@ -333,7 +338,7 @@ def bundle_plan(item):
                 if not data:continue
                 dates,actuals=data
                 if wanted<=set(dates):
-                    complete=whole and wanted==set(dates)
+                    complete=whole and (wanted==set(dates) or (wanted<set(dates) and not v['current'] and all(re.fullmatch(r'\d+\.5',n) for n in set(dates)-wanted) and len(dates)==v['issue_count']))
                     # A single year on a whole-run pack denotes the start
                     # year; actual catalog years can span the verified run.
                     end=max([spec['end_year']]+[int(y) for n in wanted for y in dates[n]]) if complete and spec['year']==spec['end_year'] else spec['end_year']
@@ -421,9 +426,47 @@ def source_bundle_publisher(item):
                 key=gcd_local.publisher(tag)
                 if not key or key in ('othercomics','non0day','0day','comics'):continue
                 known=c.execute('SELECT publisher FROM series WHERE publisher_key=? LIMIT 1',(key,)).fetchone()
-                if known or key in new_series.ENGLISH:found[key]=hint or tag
+                if known or key in new_series.ENGLISH:found[key]=(known[0] if known and key in ('western','antarcticpress') else hint or tag)
     except (sqlite3.Error,OSError):return None
     return next(iter(found.values())) if len(found)==1 else None
+
+def enrich_copublished_run(run):
+    """Verify an existing source-only complete pack against a unique joint-publisher catalog.
+    Keep the registered folder/route; never move already-filed issues."""
+    if not run.get('source_only') or not run.get('source_verified'):return run
+    wanted=set(run['numbers']);keys=bundle_import.bundle_keys(run)
+    if not wanted or wanted!={str(n) for n in range(1,len(wanted)+1)}:return run
+    matches=[]
+    try:
+        with gcd_local.conn() as c:
+            for v in c.execute('SELECT * FROM series WHERE normalized IN ('+','.join('?' for _ in keys)+') AND year=? AND year_uncertain=0 AND current=0 AND issue_count=?',(*sorted(keys),run['year'],len(wanted))):
+                pubs={gcd_local.publisher(x.strip()) for x in v['publisher'].split(';')}
+                if len(pubs)<2 or gcd_local.publisher(run['publisher']) not in pubs:continue
+                dates={};actual={}
+                for i,n,_ in gcd_local.catalog_number_rows(c.execute('SELECT number,key_date,on_sale_date FROM issue WHERE series_id=?',(v['id'],)).fetchall()):
+                    options={str(i[k] or '')[:4] for k in ('key_date','on_sale_date') if re.match(r'^(?:18|19|20)\d{2}',str(i[k] or ''))}
+                    date=gcd_local.valid_date(i['on_sale_date']) or gcd_local.valid_date(i['key_date'])
+                    if not n or n in dates or not date or not options:break
+                    dates[n]=sorted(y for y in options if run['year']<=int(y)<=run['end_year']+1);actual[n]=date[:4]
+                    if not dates[n]:break
+                if set(dates)!=wanted or any(not run['year']<=int(y)<=run['end_year']+1 for y in actual.values()):continue
+                matches.append((v,dates,actual))
+    except (sqlite3.Error,OSError,ValueError,TypeError):return run
+    if len(matches)!=1:return run
+    v,dates,actual=matches[0]
+    return {**run,'source_only':False,'catalog_copublished':True,'canonical_title':v['name'],'end_year':max([run['end_year']]+[int(y) for ys in dates.values() for y in ys]),'issue_years':actual,'issue_year_options':dates,'issue_segments':{n:'gcd:'+str(v['id']) for n in wanted},'issue_totals':{n:len(wanted) for n in wanted}}
+
+def exact_bundle_catalog_without_hint(item,spec):
+    # Source category is not publisher evidence. If the hinted publisher
+    # has no match, an independently unique, full numbered GCD volume with
+    # exact title/date can override the category without guessing.
+    if not spec or set(spec['numbers'])!={str(i) for i in range(1,len(spec['numbers'])+1)}:return None
+    plan=bundle_plan({**item,'publisher':''})
+    if not plan or not bundle_metadata_ready(plan) or len(plan.get('segments',[]))!=1:return None
+    value=plan['value']
+    keys={comicvine.title_key(t) for t in bundle_title_variants(comicvine.clean_series(spec['title'])[0])}
+    if not value.get('gcd_id') or comicvine.title_key(value['title']) not in keys or value['start_year']!=spec['year'] or value['count']!=len(spec['numbers']):return None
+    return plan
 
 def source_bundle_fallback(item,catalog=None,states=None,records=None):
     page=item.get('page','')
@@ -432,7 +475,19 @@ def source_bundle_fallback(item,catalog=None,states=None,records=None):
     records=source_releases.source_bundle_records() if records is None else records
     record=records.get(page)
     if record:
-        run=record['run'];nums=set(run['numbers'])
+        run=enrich_copublished_run(record['run']);nums=set(run['numbers'])
+        if run.get('source_only') and catalog and bundle_metadata_ready(catalog) and len(catalog.get('segments',[]))==1:
+            v=catalog['value'];spec=catalog['spec']
+            if (v.get('gcd_id') and comicvine.title_key(v['title']) in bundle_import.bundle_keys(run)
+                and gcd_local.publisher(v['publisher'])==gcd_local.publisher(run['publisher'])
+                and v['start_year']==run['year'] and set(spec['numbers'])==nums and all(spec['issue_year_options'].get(n) for n in nums)):
+                run={**run,**{k:spec[k] for k in ('end_year','canonical_title','issue_year_options','issue_years','issue_segments','issue_totals','issue_titles','issue_label_years') if k in spec},'source_only':False,'catalog_enriched':True}
+
+        if run.get('source_only'):
+            exact=exact_bundle_catalog_without_hint(item,run)
+            if exact and gcd_local.publisher(exact['value']['publisher'])!=gcd_local.publisher(run['publisher']):
+                return {**exact,'spec':{**exact['spec'],'source_verified':True,'source_page':page,'source_only':False},'corrected_source_record':run}
+
         value={'id':'source:'+page,'title':run['canonical_title'],'publisher':run['publisher'],'start_year':run['year'],'count':len(nums),'source_only':bool(run.get('source_only'))}
         folder={'publisher':record['publisher'],'series':record['series'],'start_year':run['year']}
         owned=set()
@@ -448,6 +503,8 @@ def source_bundle_fallback(item,catalog=None,states=None,records=None):
     spec=source_releases.bundle_range(item)
     if not spec:return None
     if catalog:return {**catalog,'spec':{**catalog['spec'],'source_verified':True,'source_page':page,'source_only':False}}
+    exact=exact_bundle_catalog_without_hint(item,spec)
+    if exact:return {**exact,'spec':{**exact['spec'],'source_verified':True,'source_page':page,'source_only':False}}
     pub=source_bundle_publisher(item);nums=set(spec['numbers'])
     if not pub or nums not in ({str(n) for n in range(1,len(nums)+1)},{str(n) for n in range(len(nums))}):return None
     title,_=comicvine.clean_series(spec['title'])
@@ -462,8 +519,27 @@ def source_bundle_fallback(item,catalog=None,states=None,records=None):
     spec={**spec,'canonical_title':title,'issue_year_options':{n:[] for n in nums},'issue_years':{},'issue_segments':{n:value['id'] for n in nums},'issue_totals':{n:len(nums) for n in nums},'source_verified':True,'source_page':page,'source_only':True}
     return bundle_owned_plan(spec,[{'value':value,'numbers':spec['numbers']}],{n:set() for n in nums})
 
+def corrected_original_bundle_catalog(plan):
+    if not plan or len(plan.get('segments',[]))!=1:return plan
+    v=plan['value'];spec=plan['spec']
+    if (comicvine.publisher(v.get('publisher'))!='crossgen' or bundle_import.title_key(v.get('title'))!='theredstarswordoflies'
+        or v.get('start_year')!=2006 or set(spec.get('numbers',[]))!={'1','2','3'}
+        or spec.get('issue_years')!={'1':'2006','2':'2007','3':'2008'}):return plan
+    try:
+        with gcd_local.conn() as c:
+            rows=c.execute('SELECT * FROM series WHERE normalized=? AND publisher_key=? AND year=2006 AND year_uncertain=0 AND current=0 AND issue_count=3',('theredstarswordoflies','archangelstudios')).fetchall()
+            if len(rows)!=1:return plan
+            r=rows[0]
+            issues=c.execute('SELECT number,key_date,on_sale_date FROM issue WHERE series_id=?',(r['id'],)).fetchall()
+            if {n for _,n,_ in gcd_local.catalog_number_rows(issues)}!={'1','2','3'}:return plan
+        value={'id':'gcd:'+str(r['id']),'gcd_id':r['id'],'title':r['name'],'publisher':r['publisher'],'start_year':r['year'],'release':'','cover':'','count':3,'volume':None}
+        corrected={**spec,'canonical_title':r['name'],'issue_segments':{n:value['id'] for n in spec['numbers']},'corrected_original_publisher':True}
+        result=bundle_owned_plan(corrected,[{'value':value,'numbers':spec['numbers']}],{n:set(spec['issue_year_options'][n]) for n in spec['numbers']})
+        return result or plan
+    except (sqlite3.Error,OSError,ValueError,TypeError,KeyError):return plan
+
 def bundle_download_plan(item,states=None,records=None):
-    plan=bundle_plan(item)
+    plan=corrected_original_bundle_catalog(bundle_plan(item))
     records=source_releases.source_bundle_records() if records is None else records
     if item.get('page') in records:return source_bundle_fallback(item,plan,states,records)
     if bundle_metadata_ready(plan):return plan
@@ -473,13 +549,13 @@ def bundle_download_ready(plan):
     return bundle_metadata_ready(plan) or bool(plan and plan['spec'].get('source_verified'))
 
 def bundle_metadata_step():
-    now=int(time.time());states=source_releases.bundle_catalog_states()
-    for item in source_releases.recent_bundle_items():
+    now=int(time.time());states=source_releases.bundle_catalog_states();registered=source_releases.registrations();records=source_releases.source_bundle_records()
+    for item in sorted(source_releases.recent_bundle_items(),key=lambda i:(i['page'] in registered, bool(states.get(i['page'])), states.get(i['page'],{}).get('next_at',0))):
         if downloads.bundle_is_blocked(item['page']):continue
         state=states.get(item['page'],{})
         if state.get('next_at',0)>now:continue
         pub=bundle_publisher_hint(item);plan=bundle_plan({**item,'publisher':pub})
-        if bundle_metadata_ready(plan) or plan and plan['missing']==0:continue
+        if bundle_metadata_ready(plan) or plan and plan['missing']==0 or bundle_download_ready(source_bundle_fallback(item,plan,states,records)):continue
         spec=source_releases.bundle_range(item)
         if not spec:continue
         if not comicvine.KEY.is_file():
@@ -487,7 +563,7 @@ def bundle_metadata_step():
             return True
         if not cv_available(min(comicvine.HOUR_LIMIT,120)):
             source_releases.save_bundle_catalog_state(item['page'],'delayed','Metadata provider temporarily unavailable; automatic retry scheduled.',now+300)
-            return False
+            return True
         title,_=comicvine.clean_series(spec['title']);year=spec['year']
         if plan:title=plan['value']['title'];pub=plan['value']['publisher'];year=plan['value']['start_year']
         source_releases.save_bundle_catalog_state(item['page'],'checking','Checking exact catalog identity.',now+300)
@@ -528,7 +604,10 @@ def bundle_metadata_loop():
 def materialize_bundle_plan(plan):
     # Register each exact catalog volume once; route issues by their actual
     # publisher and volume, not the publisher inferred from the first issue.
-    if plan.get('source_record'):return plan['spec']
+    if plan.get('source_record'):
+        run=plan['spec']
+        if run.get('catalog_copublished') or run.get('catalog_enriched'):source_releases.register_source_bundle(run['source_page'],run)
+        return run
     routes={}
     for segment in plan['segments']:
         if segment['value'].get('source_only'):
@@ -740,17 +819,25 @@ def register_new_series(vid, verified=None,followed=True):
         existing=next((x for x in new_series.tracked() if x['id']==vid),None)
         if existing:return {'publisher':existing['publisher'],'series':existing['series'],'added':True}
         pub_candidates=[x.name for x in ROOT.iterdir() if x.is_dir() and not x.is_symlink() and comicvine.publisher(x.name)==comicvine.publisher(v['publisher'])]
-        if len(pub_candidates)>1:raise ValueError('Publisher folder is ambiguous')
-        pub=pub_candidates[0] if pub_candidates else v['publisher']
+        # First reuse a uniquely verified existing series across equivalent
+        # publisher folder spellings. If there is no existing series, prefer
+        # the exact catalog publisher folder; never merge or move aliases.
+        with db() as c:
+            owned=[(r['publisher'],r['series']) for r in c.execute('SELECT publisher,series FROM series_stats WHERE start_year=?',(v['start_year'],)) if r['publisher'] in pub_candidates and comicvine.title_key(comicvine.clean_series(r['series'])[0])==comicvine.title_key(v['title'])]
+        if len(owned)==1:return {'publisher':owned[0][0],'series':owned[0][1],'added':True}
+        if owned:raise ValueError('Multiple existing series match')
+        # A catalog publisher may contain a slash as typography (AAM/Markosia).
+        # Use an exact verified canonical alias or a safe single path component.
+        canonical_label={'aammarkosia':'Markosia Publishing'}.get(comicvine.norm(v['publisher']),re.sub(r'\s*[/\\\\]\s*',' - ',v['publisher']))
+        exact=[p for p in pub_candidates if p.casefold() in (v['publisher'].casefold(),canonical_label.casefold())]
+        if len(exact)==1:pub=exact[0]
+        elif len(pub_candidates)>1:raise ValueError('Publisher folder is ambiguous')
+        else:pub=pub_candidates[0] if pub_candidates else canonical_label
         if pathlib.Path(pub).name!=pub or not pub or pub.startswith('.') or chr(92) in pub or len(pub.encode())>190:raise ValueError('Unsafe publisher name')
         publisher_path=ROOT/pub
         if publisher_path.is_symlink():raise ValueError('Unsafe publisher folder')
         publisher_path.mkdir(exist_ok=True)
         series=new_series.folder_name(v)
-        with db() as c:
-            owned=[r['series'] for r in c.execute('SELECT series,start_year FROM series_stats WHERE publisher=? AND start_year=?',(pub,v['start_year'])) if comicvine.norm(comicvine.clean_series(r['series'])[0])==comicvine.norm(v['title'])]
-        if len(owned)==1:return {'publisher':pub,'series':owned[0],'added':True}
-        if owned:raise ValueError('Multiple existing series match')
         path=ROOT/pub/series
         if path.exists() or path.is_symlink():raise ValueError('Series folder already exists; cannot verify identity')
         if path.parent.resolve()!=path.parent or ROOT not in path.parent.parents:raise ValueError('Unsafe publisher path')
@@ -971,17 +1058,34 @@ def queue_extra_release(item):
         if plan and not plan['missing']:raise ValueError('Every issue in this bundle is already owned.')
         if kind=='bundle' and not bundle_download_ready(plan):
             return {'state':'temporary','message':'Bundle metadata is being verified automatically. Download will be enabled once the numbered issues and dates are matched.'},200
-        result=source_releases.verify_extra(item)
-        if result['state']!='matched':return {'state':result['state'],'message':result.get('message')},200
-        direct=result.get('direct')
-        if not direct or not getcomics.safe_dl(direct):raise ValueError('No verified direct archive link.')
         title=safe_release_name(item['title']);name=title+('.zip' if kind=='bundle' else '.cbz')
         target={'kind':kind,'publisher':item.get('publisher') or '', 'series':title,'number':kind,'year':str(item['year']),'release_page':page}
+        # Rejections before transfer are not failed file downloads, and must
+        # never feed the source blocklist. Record one current lookup outcome
+        # per selected listing so the user can see and clear it in History.
+        def rejected(state,message):
+            state=state if state in ('unmatched','ambiguous','unavailable','temporary') else 'temporary'
+            message=str(message or 'Release unavailable.')[:180]
+            job=downloads.lookup_failure(name,target,state,message,origin='manual')
+            return {**job,'state':state,'message':message},200
+        usage=downloads.queue_usage()
+        if usage['used']>=usage['capacity']:return {'state':'temporary','message':'Download queue is full. Try again when a transfer finishes.'},200
+        result=source_releases.verify_extra(item)
+        if result['state']!='matched':return rejected(result['state'],result.get('message'))
+        direct=result.get('direct')
+        if not direct or not getcomics.safe_dl(direct):return rejected('unavailable','No verified direct archive link.')
         if plan is not None:
-            run=materialize_bundle_plan(plan)
-            target.update(publisher=run['publisher'],bundle_run=run)
-            source_releases.register(page,run['publisher'],run['series'])
-        job=downloads.enqueue(direct,name,auto_format=kind=='collection',target=target,origin='manual')
+            try:
+                run=materialize_bundle_plan(plan)
+                target.update(publisher=run['publisher'],bundle_run=run)
+                source_releases.register(page,run['publisher'],run['series'])
+            except ValueError as e:return rejected('ambiguous' if 'ambiguous' in str(e).lower() or 'Multiple' in str(e) else 'temporary',str(e))
+        try:job=downloads.enqueue(direct,name,auto_format=kind=='collection',target=target,origin='manual')
+        except ValueError as e:
+            # Already queued/held or capacity limit are ordinary queue state,
+            # not a fresh failure entry.
+            if any(x in str(e).lower() for x in ('queue','held','already exists')):return {'state':'temporary','message':str(e)[:180]},200
+            return rejected('temporary',str(e))
         job['message']='Bundle queued. Missing issues will be checked after download.' if kind=='bundle' else 'Collection queued.'
         return job,201
 
@@ -1573,6 +1677,39 @@ def render(p,n,thumb=False):
         return out
 
 
+def bundle_same_issue_images(a,b):
+    # Only used for an unmatched later-dated digital scan with an exact
+    # numbered, verified sibling. Compare covers and several sequential
+    # interior pages, not filenames alone. Bounded and no OCR/network.
+    import math
+    def signature(p,i):
+        with Image.open(io.BytesIO(render(p,i,True))) as im:
+            return list(im.convert('L').resize((24,24),Image.Resampling.BILINEAR).getdata())
+    def correlation(x,y):
+        xx=[x[r*24+c] for r in range(2,22) for c in range(2,22)]
+        avg=sum(xx)/len(xx);xx=[v-avg for v in xx];aa=sum(v*v for v in xx)
+        if aa<400*25:return -1
+        best=-1
+        for dx in range(-2,3):
+            for dy in range(-2,3):
+                yy=[y[(r+dy)*24+c+dx] for r in range(2,22) for c in range(2,22)]
+                avg=sum(yy)/len(yy);yy=[v-avg for v in yy];bb=sum(v*v for v in yy)
+                if bb>=400*25:best=max(best,sum(u*v for u,v in zip(xx,yy))/math.sqrt(aa*bb))
+        return best
+    na=len(get_manifest(a)[1]);nb=len(get_manifest(b)[1])
+    if min(na,nb)<8 or abs(na-nb)>max(3,int(max(na,nb)*.15)):return False
+    if correlation(signature(a,0),signature(b,0))<.93:return False
+    aa=[signature(a,i) for i in range(1,min(12,na))];bb=[signature(b,i) for i in range(1,min(12,nb))]
+    # One consistent page offset handles a cover/advertising insert while
+    # requiring four independent matching pages in the real sequence.
+    for offset in range(-2,3):
+        matches=0
+        for i,x in enumerate(aa):
+            j=i+offset
+            if 0<=j<len(bb) and correlation(x,bb[j])>=.62:matches+=1
+        if matches>=4:return True
+    return False
+
 def bundle_copy_quality(p):
     # Compare actual original image dimensions, not compressed byte size
     # or a resized reader thumbnail. Sample interior pages only; the cover
@@ -1781,7 +1918,7 @@ def file_into_series(src,target):
         proof=target.get('bundle_tag_override')
         if not proof or not all(local.get(k)==v for k,v in proof.items()) or not proof.get('issue_title') or not target.get('verified_bundle_titles'):
             raise ValueError('Embedded issue number does not match')
-    if local.get('publisher') and comicvine.publisher(local['publisher'])!=comicvine.publisher(pub):raise ValueError('Embedded publisher does not match')
+    if local.get('publisher') and comicvine.publisher(local['publisher'])!=comicvine.publisher(pub) and not bundle_import.verified_original_publisher(local,pub,series,num,year):raise ValueError('Embedded publisher does not match')
     embedded_series=re.sub(r'\s*\(of\s+\d{1,4}\)\s*$','',local.get('series') or '',flags=re.I)
     if embedded_series and not filing_series_equivalent(comicvine.clean_series(embedded_series)[0],comicvine.clean_series(series)[0]):
         if bundle_import.title_key(embedded_series) not in (target.get('verified_bundle_titles') or []) and not issue_labeled_series_match(local,target):raise ValueError('Embedded series does not match')
@@ -1887,7 +2024,37 @@ def file_collection(src,target):
         raise
     finally:INDEX_LOCK.release()
 
-BUNDLE_FILING_REV=22
+BUNDLE_FILING_REV=30
+def verified_archive_identity(path,meta,name,preferred):
+    # A locally reviewed printed indicia is independent evidence. An exact
+    # hash binds a review to the original archive bytes; never infer solely
+    # from a conflicting filename, and never publish personal evidence data.
+    if not preferred or preferred.get('source_only') or not preferred.get('numbers'):return None
+    try:
+        evidence_path=DB.parent/'verified-bundle-identities.json'
+        if not evidence_path.is_file():return None
+        records=json.loads(evidence_path.read_text())
+        candidates=[r for r in records.values() if r.get('filename')==name and bundle_import.title_key(r.get('title')) in bundle_import.bundle_keys(preferred)]
+        if not candidates:return None
+        h=digest_file(path);r=records.get(h)
+        if not r or r not in candidates:return None
+        n=comicvine.number(r.get('number'));y=str(r.get('year') or '')
+        route=(preferred.get('issue_targets') or {}).get(n) or preferred
+        options=(preferred.get('issue_year_options') or {}).get(n) or []
+        if n not in preferred['numbers'] or y not in options or comicvine.publisher(r.get('publisher'))!=comicvine.publisher(route['publisher']):return None
+        if meta.get('series') and bundle_import.title_key(meta['series']) not in bundle_import.bundle_keys(preferred):return None
+        if meta.get('issue_number') and comicvine.number(meta['issue_number'])!=n:return None
+        if meta.get('year') and str(meta['year'])!=y:return None
+        if meta.get('publisher') and comicvine.publisher(meta['publisher'])!=comicvine.publisher(route['publisher']):return None
+        with gcd_local.conn() as c:
+            row=c.execute('SELECT s.name,s.publisher,s.year,i.number,i.key_date FROM series s JOIN issue i ON i.series_id=s.id WHERE i.id=? AND s.id=?',(int(r['issue_id']),int(r['series_id']))).fetchall()
+        if len(row)!=1:return None
+        q=row[0]
+        if (bundle_import.title_key(q['name']) not in bundle_import.bundle_keys(preferred) or comicvine.publisher(q['publisher'])!=comicvine.publisher(route['publisher'])
+            or q['year']!=preferred['year'] or comicvine.number(q['number'])!=n or str(q['key_date'])[:4]!=y):return None
+        return {'publisher':route['publisher'],'series':route['series'],'number':n,'year':y,'verified_bundle_titles':sorted(bundle_import.bundle_keys(preferred))}
+    except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):return None
+
 def bundle_retry_signature(plan):
     if not plan:return ''
     return hashlib.sha256(json.dumps([BUNDLE_FILING_REV,plan['value']['id'],plan['spec']],sort_keys=True).encode()).hexdigest()
@@ -1990,7 +2157,63 @@ def catalog_extra_edition(meta,name,preferred):
             return dict(v),year
     except (sqlite3.Error,OSError,ValueError,TypeError):return None
 
+def catalog_titled_bonus(meta,name,preferred):
+    """Resolve an independently numbered anthology bonus to its own catalog series."""
+    if not preferred or not preferred.get('source_verified'):return None
+    m=re.fullmatch(r'(.+?)\s+#?0*(\d+)\s*\(([^()]+)\)\s*\(((?:18|19|20)\d{2})\)\s*\(([^()]+)\)(?:\s*\((?:c2c|ctc|scan)\))?',pathlib.PurePosixPath(name).stem,re.I)
+    if not m or bundle_import.title_key(m[1]) in bundle_import.bundle_keys(preferred) or bundle_import.title_key(m[3]) not in bundle_import.bundle_keys(preferred):return None
+    number=comicvine.number(m[2]);year=m[4];pub=preferred['publisher']
+    if not bundle_import.same_scan_publisher(m[5],pub) or not preferred['year']-5<=int(year)<=preferred['end_year']:return None
+    if meta.get('series') and bundle_import.title_key(meta['series'])!=bundle_import.title_key(m[1]):return None
+    if meta.get('issue_number') and comicvine.number(meta['issue_number'])!=number:return None
+    if meta.get('publisher') and not bundle_import.same_scan_publisher(meta['publisher'],pub):return None
+    if meta.get('year') and str(meta['year'])!=year:return None
+    matches=[]
+    try:
+        with gcd_local.conn() as c:
+            for v in c.execute('SELECT * FROM series WHERE normalized=? AND publisher_key=? AND year_uncertain=0 AND year<=?',(comicvine.norm(m[1]),gcd_local.publisher(pub),int(year))):
+                rows=c.execute('SELECT number,title,key_date,on_sale_date FROM issue WHERE series_id=?',(v['id'],)).fetchall()
+                for i,n,_ in gcd_local.catalog_number_rows(rows):
+                    if n==number and bundle_import.title_key(i['title'])==bundle_import.title_key(m[3]) and year in {str(i[k] or '')[:4] for k in ('key_date','on_sale_date')}:
+                        matches.append((dict(v),number,year))
+    except (sqlite3.Error,OSError,ValueError,TypeError):return None
+    return matches[0] if len(matches)==1 else None
+
+def catalog_fractional_bonus(meta,name,preferred):
+    # An explicit fractional issue may be omitted from a source's integer
+    # range. Route it only to an independently verified exact catalog volume,
+    # never assume a cover/preview is a numbered issue.
+    if not preferred or preferred.get('source_only'):return None
+    m=re.fullmatch(r'(.+?)\s+(?:#|Issue\s+)?0*(\d+\.5|1/2|½)\s*\(((?:18|19|20)\d{2})\)(?:\s*\([^)]*\))*',pathlib.PurePosixPath(name).stem,re.I)
+    if not m:return None
+    n=comicvine.number(m[2]);year=m[3];keys=bundle_import.bundle_keys(preferred)
+    if n in preferred['numbers'] or bundle_import.title_key(m[1]) not in keys or not preferred['year']<=int(year)<=preferred['end_year']:return None
+    if meta.get('series') and bundle_import.title_key(meta['series']) not in keys:return None
+    if meta.get('issue_number') and comicvine.number(meta['issue_number'])!=n:return None
+    if meta.get('publisher') and comicvine.publisher(meta['publisher'])!=comicvine.publisher(preferred['publisher']):return None
+    if meta.get('year') and str(meta['year'])!=year:return None
+    seg=set((preferred.get('issue_segments') or {}).values())
+    if len(seg)!=1:return None
+    seg=next(iter(seg))
+    if not isinstance(seg,str) or not re.fullmatch(r'gcd:\d+',seg):return None
+    try:
+        with gcd_local.conn() as c:
+            v=c.execute('SELECT * FROM series WHERE id=? AND publisher_key=? AND year=? AND year_uncertain=0',(int(seg[4:]),gcd_local.publisher(preferred['publisher']),preferred['year'])).fetchone()
+            if not v or bundle_import.title_key(v['name']) not in keys:return None
+            rows=[i for i,num,_ in gcd_local.catalog_number_rows(c.execute('SELECT number,key_date,on_sale_date FROM issue WHERE series_id=?',(v['id'],)).fetchall()) if num==n and year in {str(i[k] or '')[:4] for k in ('key_date','on_sale_date')}]
+            if len(rows)!=1:return None
+    except (sqlite3.Error,OSError,ValueError,TypeError):return None
+    return {'publisher':preferred['publisher'],'series':preferred['series'],'number':n,'year':year,'verified_bundle_titles':sorted(keys)}
+
 def bundle_bonus_target(meta,name,preferred):
+    fractional=catalog_fractional_bonus(meta,name,preferred)
+    if fractional:return fractional
+    titled=catalog_titled_bonus(meta,name,preferred)
+    if titled:
+        v,number,year=titled
+        value={'id':'gcd:'+str(v['id']),'gcd_id':v['id'],'title':v['name'],'publisher':v['publisher'],'start_year':v['year'],'release':'','cover':'','count':v['issue_count'],'volume':None}
+        folder=register_new_series(value['id'],verified=value,followed=False)
+        return {'publisher':folder['publisher'],'series':folder['series'],'number':number,'year':year,'verified_bundle_titles':[bundle_import.title_key(v['name'])]}
     extra=catalog_extra_edition(meta,name,preferred)
     if extra:
         v,year=extra
@@ -2027,6 +2250,33 @@ def bundle_bonus_target(meta,name,preferred):
     folder=register_new_series(value['id'],verified=value,followed=False)
     return {'publisher':folder['publisher'],'series':folder['series'],'number':number,'year':year,'verified_bundle_titles':[bundle_import.title_key(base),bundle_import.title_key(v['name'])]}
 
+def remove_verified_wrong_route_duplicates(old,run):
+    if not old:return 0
+    source_correction=old.get('source_only') and old.get('source_verified') and run.get('source_verified') and old.get('source_page')==run.get('source_page')
+    printed_correction=(run.get('corrected_original_publisher') and comicvine.publisher(old.get('publisher'))=='crossgen' and comicvine.publisher(run.get('publisher'))=='archangelstudios' and bundle_import.title_key(old.get('title'))=='theredstarswordoflies' and old.get('year')==2006 and set(old.get('numbers',[]))==set(run.get('numbers',[]))=={'1','2','3'})
+    if not (source_correction or printed_correction) or old.get('year')!=run.get('year') or bundle_import.title_key(old.get('title'))!=bundle_import.title_key(run.get('title')):return 0
+    if (old.get('publisher'),old.get('series'))==(run.get('publisher'),run.get('series')):return 0
+    removed=0
+    with db() as c:
+        rows=[dict(r) for r in c.execute('SELECT * FROM comics WHERE publisher=? AND series=?',(old['publisher'],old['series']))]
+        for r in rows:
+            ident=comicvine.identity(r,{})
+            n=ident[3] if ident else None
+            route=(run.get('issue_targets') or {}).get(n)
+            if not route or n not in old['numbers']:continue
+            source=ROOT/r['rel']
+            if source.is_symlink() or not source.is_file() or source.resolve()!=source or ROOT not in source.parents:continue
+            candidates=[dict(x) for x in c.execute('SELECT * FROM comics WHERE publisher=? AND series=?',(route['publisher'],route['series'])) if (i:=comicvine.identity(dict(x),{})) and i[3]==n]
+            if len(candidates)!=1:continue
+            dest=ROOT/candidates[0]['rel']
+            if dest==source or dest.is_symlink() or not dest.is_file() or dest.resolve()!=dest or ROOT not in dest.parents:continue
+            st=source.stat();dt=dest.stat()
+            if st.st_size!=dt.st_size or digest_file(source)!=digest_file(dest):continue
+            if source.stat().st_mtime_ns!=st.st_mtime_ns or dest.stat().st_mtime_ns!=dt.st_mtime_ns:continue
+            source.unlink();removed+=1
+    if removed:make_index()
+    return removed
+
 def file_download_result(src,target):
     kind=target.get('kind')
     if kind=='collection':return file_collection(src,target)
@@ -2037,16 +2287,19 @@ def file_download_result(src,target):
         if item:
             plan=bundle_download_plan({**item,'publisher':target.get('publisher')})
             old=target.get('bundle_run')
-            if plan is not None and (not old or (plan['folder'] and (old['publisher'],old['series'])==(plan['folder']['publisher'],plan['folder']['series']))):
+            if plan is not None and (not old or (plan['folder'] and (old['publisher'],old['series'])==(plan['folder']['publisher'],plan['folder']['series'])) or plan.get('corrected_source_record')==old or (plan['spec'].get('corrected_original_publisher') and comicvine.publisher(old.get('publisher'))=='crossgen' and bundle_import.title_key(old.get('series'))=='theredstarswordoflies' and old.get('year')==2006 and set(old.get('numbers',[]))=={'1','2','3'})):
                 run=materialize_bundle_plan(plan)
                 target={**target,'publisher':run['publisher'],'bundle_run':run}
                 source_releases.register(item['page'],run['publisher'],run['series'])
-        with zipfile.ZipFile(src) as z:result=bundle_import.import_zip(z,downloads.OUT,db,embedded_metadata,file_into_series,lambda p:render(p,0,True),preferred=target.get('bundle_run'),quality=bundle_copy_quality,bonus_resolver=bundle_bonus_target)
+        with zipfile.ZipFile(src) as z:result=bundle_import.import_zip(z,downloads.OUT,db,embedded_metadata,file_into_series,lambda p:render(p,0,True),preferred=target.get('bundle_run'),quality=bundle_copy_quality,bonus_resolver=bundle_bonus_target,duplicate_compare=bundle_same_issue_images,identity_resolver=verified_archive_identity)
         counts=result['counts'];held=counts.get('unmatched',0)+counts.get('invalid',0);name=src.name
         verified_target=target.get('bundle_run')
         if verified_target and counts.get('imported'):
             enqueue_page_lookup(verified_target['publisher'],verified_target['series'],priority=0)
-        if not held:src.unlink()
+        if not held:
+            if plan and plan.get('corrected_source_record'):remove_verified_wrong_route_duplicates(plan['corrected_source_record'],verified_target)
+            elif plan and plan['spec'].get('corrected_original_publisher') and old:remove_verified_wrong_route_duplicates(old,verified_target)
+            src.unlink()
         reason=next((i['reason'] for i in result['items'] if i['status'] in ('unmatched','invalid')),'Could not verify issue')
         return {'filed':not held,'filename':name,'location':str(src) if held else None,'error':f'{held} unfiled: {reason}; original bundle retained' if held else None,'bundle_result':{'counts':counts,'items':result['items'][:100]},'target':target,'bundle_retry_signature':bundle_retry_signature(plan),'bundle_retry_revision':BUNDLE_FILING_REV,'bundle_retry_at':int(time.time())+300 if held else 0}
     return file_into_series(src,target)
@@ -2616,17 +2869,51 @@ HISTORY_VISIBILITY_LOCK=threading.Lock()
 def history_visibility():
     try:
         d=json.loads(HISTORY_VISIBILITY.read_text())
-        return {'cleared_at':float(d.get('cleared_at') or 0),'failed_cleared_at':float(d.get('failed_cleared_at') or 0)}
-    except (OSError,ValueError,TypeError,AttributeError):return {'cleared_at':0,'failed_cleared_at':0}
+        return {'cleared_at':float(d.get('cleared_at') or 0),'failed_cleared_at':float(d.get('failed_cleared_at') or 0),'hidden_unfiled_ids':sorted(set(x for x in d.get('hidden_unfiled_ids',[]) if isinstance(x,str) and re.fullmatch('[a-f0-9]{32}',x)))}
+    except (OSError,ValueError,TypeError,AttributeError):return {'cleared_at':0,'failed_cleared_at':0,'hidden_unfiled_ids':[]}
+
+def save_history_visibility(state):
+    with tempfile.NamedTemporaryFile('w',dir=DATA,delete=False) as f:
+        json.dump(state,f);f.flush();os.fsync(f.fileno());p=f.name
+    os.replace(p,HISTORY_VISIBILITY)
+
 def clear_history_view(kind='filed'):
     if kind not in ('filed','failed'):raise ValueError('Invalid history category')
     with HISTORY_VISIBILITY_LOCK:
         state=history_visibility()
         state['failed_cleared_at' if kind=='failed' else 'cleared_at']=time.time()
-        with tempfile.NamedTemporaryFile('w',dir=DATA,delete=False) as f:
-            json.dump(state,f);f.flush();os.fsync(f.fileno());p=f.name
-        os.replace(p,HISTORY_VISIBILITY)
+        save_history_visibility(state)
     return state
+
+def dismiss_unfiled_history(ident,hidden=True):
+    if not isinstance(ident,str) or not re.fullmatch('[a-f0-9]{32}',ident) or type(hidden) is not bool:raise ValueError('Invalid history entry')
+    # Only the UI visibility changes. Keep the job, all duplicates, original
+    # archive, automatic retry metadata and any already-filed issues intact.
+    with HISTORY_VISIBILITY_LOCK:
+        state=history_visibility()
+        ids=set(state['hidden_unfiled_ids'])
+        if hidden:
+            with downloads.LOCK:
+                job=downloads.JOBS.get(ident)
+                if not job or job.get('status')!='complete' or job.get('filed') or not (job.get('target') or job.get('error')):raise ValueError('Only unfiled completed transfers can be cleared.')
+            ids.add(ident)
+        else:ids.discard(ident)
+        state['hidden_unfiled_ids']=sorted(ids)
+        save_history_visibility(state)
+    return state
+
+def dismissed_bundle_pages():
+    ids=history_visibility()['hidden_unfiled_ids']
+    with downloads.LOCK:
+        pages=set()
+        for ident in ids:
+            job=downloads.JOBS.get(ident) or {}
+            target=job.get('target') or {}
+            if job.get('filed') or target.get('kind')!='bundle':continue
+            page=downloads.bundle_key(target.get('release_page'))
+            if page:pages.add(page)
+    return sorted(pages)
+
 
 def completion_list(term='',sort='closest',page=1):
     # Only coverage with the current index signature is eligible. Never infer issue counts from filenames.
@@ -2710,7 +2997,6 @@ class Handler(BaseHTTPRequestHandler):
             d=json.loads(self.rfile.read(n))
             if setup_auth.ENABLED and self.path.startswith('/api/setup/'):return setup_auth.action(self,self.path,d)
             if not setup_auth.authenticated(self):return self.j({'error':'Sign in required.'},401)
-            if self.path.startswith('/api/nzb/'):return self.j({'error':'NZB support is disabled.'},404)
             if self.path=='/api/series/metadata-refresh':
                 pub,series=str(d.get('publisher',''))[:300],str(d.get('series',''))[:400]
                 with db() as c:known=c.execute('SELECT 1 FROM series_stats WHERE publisher=? AND series=?',(pub,series)).fetchone()
@@ -2722,6 +3008,7 @@ class Handler(BaseHTTPRequestHandler):
                     c.execute('UPDATE page_lookup_queue SET next_at=?,requested=?,priority=1 WHERE publisher=? AND series=?',(int(time.time()),int(time.time()),pub,series))
                 enqueue_page_lookup(pub,series)
                 return self.j({'message':'Comic Vine metadata lookup queued.'},202)
+            if self.path.startswith('/api/nzb/'):return self.j({'error':'NZB support is disabled.'},404)
             if self.path=='/api/nzb/scan':
                 try:
                     pub,series=str(d.get('publisher',''))[:300],str(d.get('series',''))[:400]
@@ -2749,11 +3036,18 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/following':
                 try:return self.j(follow_existing_series(str(d.get('publisher',''))[:300],str(d.get('series',''))[:400]),201)
                 except ValueError as e:return self.j({'error':str(e)},422)
+            if self.path=='/api/notifications/preferences':
+                try:return self.j(release_notifications.set_preference(d.get('kind'),d.get('enabled')))
+                except ValueError as e:return self.j({'error':str(e)},422)
+            if self.path=='/api/notifications/read':return self.j(release_notifications.mark_read())
             if self.path=='/api/settings/auto-backfill':
                 try:return self.j(new_series.set_backfill(d.get('enabled')))
                 except ValueError as e:return self.j({'error':str(e)},422)
             if self.path=='/api/new-series/add':
                 try:return self.j(register_new_series(d.get('id')),201)
+                except ValueError as e:return self.j({'error':str(e)},422)
+            if self.path=='/api/downloads/history/dismiss':
+                try:return self.j(dismiss_unfiled_history(d.get('id'),d.get('hidden')))
                 except ValueError as e:return self.j({'error':str(e)},422)
             if self.path=='/api/downloads/history/clear':
                 try:return self.j(clear_history_view(d.get('kind','filed')))
@@ -2824,11 +3118,12 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/downloads/queue':return self.j(downloads.queue_usage())
             if path=='/api/downloads':
                 pub,series=get('publisher')[:300],get('series')[:400]
-                return self.j({'jobs':download_status(pub,series),'checks':new_series.source_checks(pub,series),'nzb_checks':nzb_auto.checks(pub,series),'nzb_scan':nzb_auto.scan_info(pub,series)} if pub and series else {'jobs':download_status(),'history_cleared_at':history_visibility()['cleared_at'],'failed_history_cleared_at':history_visibility()['failed_cleared_at'],'bundle_blocklist':downloads.blocked_bundle_pages()})
+                return self.j({'jobs':download_status(pub,series),'checks':new_series.source_checks(pub,series),'nzb_checks':nzb_auto.checks(pub,series),'nzb_scan':nzb_auto.scan_info(pub,series)} if pub and series else {'jobs':download_status(),'history_cleared_at':history_visibility()['cleared_at'],'failed_history_cleared_at':history_visibility()['failed_cleared_at'],'hidden_unfiled_ids':history_visibility()['hidden_unfiled_ids'],'dismissed_bundle_pages':dismissed_bundle_pages(),'bundle_blocklist':downloads.blocked_bundle_pages()})
             if path=='/api/completion':return self.j(completion_list(get('q')[:160],get('sort'),max(1,int(get('page','1')))))
             if path=='/api/completion/detail':return self.j(completion_detail(get('publisher')[:300],get('series')[:400]))
             if path=='/api/series/overview':return self.j(series_overview(get('publisher')[:300],get('series')[:400]))
             if path=='/api/following':return self.j({'items':following_summary()})
+            if path=='/api/notifications':return self.j(release_notifications.state())
             if path=='/api/settings':return self.j(new_series.settings())
             if path=='/api/new-series':return self.j(discovery_list())
             if path=='/api/source-releases/search':return self.j(discover_search(get('q')[:100],int(get('start') or 1)))

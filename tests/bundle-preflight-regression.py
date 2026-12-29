@@ -1,4 +1,4 @@
-import io,sqlite3,json,zipfile,time
+import io,sqlite3,json,zipfile,time,tempfile,pathlib
 from PIL import Image
 import server,source_releases,downloads,gcd_local,bundle_import
 server.ROOT.mkdir(exist_ok=True);server.init_coverage();server.make_index()
@@ -654,3 +654,417 @@ for i in (1,2,3):
  assert not bundle_import.target_for({},n.replace('2013','2014'),[],p,member_path=f'Fixture Crawling 01-04 (2013)/{n}')
  assert not bundle_import.target_for({},n.replace('of 05','of 06'),[],p,member_path=f'Fixture Crawling 01-04 (2013)/{n}')
 print('PASS: one-larger printed intended run total with exact complete catalog and parent range; wrong title, date, range and larger count rejected.')
+
+# A dated full-run directory can establish a unique catalog issue year
+# even when the individual number-only scan omits date and ComicInfo.
+p=r21_plan('Fixture Silver','Pacific Comics',1983,1984,{'1':'1983','2':'1984'})
+p['issue_years'].pop('1')
+n='Fixture Silver 001.cbr'
+assert bundle_import.target_for({},n,[],p,member_path='Fixture Silver 001-002 (1983-1984)/'+n)['year']=='1983'
+for path in ('Fixture Silver 001-002/'+n,'Fixture Silver 001-002 (1982-1984)/'+n,'Fixture Silver 001-003 (1983-1984)/'+n,'Other Silver 001-002 (1983-1984)/'+n):
+ assert not bundle_import.target_for({},n,[],p,member_path=path),path
+assert not bundle_import.target_for({},n,[],{**p,'issue_year_options':{'1':['1983','1984']}},member_path='Fixture Silver 001-002 (1983-1984)/'+n)
+assert server.comicvine.publisher('Western Publishing')==server.comicvine.publisher('Western')
+assert server.comicvine.publisher('Antartic Press')==server.comicvine.publisher('Antarctic Press')
+print('PASS: undated member with dated exact complete-run directory and unique catalog year; ambiguous year and wrong parent rejected; verified publisher spellings normalized.')
+
+# Revision 24: scanner annotation permutations, album subtitles, cataloged
+# anthology bonus issues and exact known publisher abbreviations.
+p=r21_plan('Fixture Animation','DC Comics',1997,1999,{'1':'1997','2':'1998','3':'1999'})
+def parent(name):return 'Fixture Animation 001-003 (1997-1999)/'+name
+for name,n,y in [
+ ('Fixture Animation 001 [DC] (Scanner) c2c.cbr','1','1997'),
+ ('Fixture Animation 002 c2c [DC 1998] (Scanner).cbr','2','1998'),
+ ('Fixture Animation 002 DC Jun 1998 C2C.cbz','2','1998'),
+ ('Fixture Animation 003 c2c (Scanner).cbr','3','1999')]:
+ t=bundle_import.target_for({},name,[],p,member_path=parent(name));assert t and (t['number'],t['year'])==(n,y),name
+for name in ('Fixture Animation 002 c2c [Other 1998] (Scanner).cbr','Fixture Animation 002 c2c [DC 1999] (Scanner).cbr','Fixture Animation 004 c2c [DC 1999] (Scanner).cbr','Other Animation 002 c2c [DC 1998] (Scanner).cbr'):
+ assert bundle_import.target_for({},name,[],p,member_path=parent(name)) is None,name
+name='Fixture Animation 001 [DC] (Scanner) c2c.cbr'
+assert not bundle_import.target_for({},name,[],p,member_path='Other 001-003 (1997-1999)/'+name)
+assert not bundle_import.target_for({'issue_number':'2'},name,[],p,member_path=parent(name))
+print('PASS: legacy bracket/publisher/month/cover-to-cover permutations only inside exact dated full catalog run; wrong publisher/date/title/number rejected.')
+
+p=r21_plan('Fixture Bank','Fixture Press',2025,2025,{'1':'2025','2':'2025'})
+for name,n in [('Fixture Bank 01 - The Insider (Fixture Press 2025) (webrip).cbr','1'),('Fixture Bank 002-Impulse (2025).cbr','2'),('Fixture Bank 002 (2025) - [Scanner] The Bop.cbr','2')]:
+ path='Fixture Bank 01-02 (2025)/'+name
+ assert bundle_import.target_for({},name,[],p,member_path=path)['number']==n,name
+for name in ('Fixture Bank 01 - The Insider (Other Press 2025) (webrip).cbr','Fixture Bank 01 - The Insider (Fixture Press 2024) (webrip).cbr','Fixture Bank 03 - The Insider (Fixture Press 2025) (webrip).cbr'):
+ assert not bundle_import.target_for({},name,[],p,member_path='Fixture Bank 01-02 (2025)/'+name),name
+print('PASS: tightly scoped exact numbered story subtitles and combined imprint/year tags; contradictory publisher/date rejected.')
+
+p=r21_plan('Fixture Origins','Action Lab Comics',2017,2017,{'1':'2017','2':'2017'})
+m={'series':'Fixture Origins','issue_number':'2','year':'2017','publisher':'Action Lab'}
+assert bundle_import.target_for(m,'Fixture Origins 002 (2017).cbz',[],p)['number']=='2'
+assert not bundle_import.target_for({**m,'publisher':'Other'},'Fixture Origins 002 (2017).cbz',[],p)
+print('PASS: exact Action Lab publisher abbreviation, unrelated publishers rejected.')
+
+with sqlite3.connect(gcd_local.INDEX) as c:
+ c.execute("INSERT INTO series VALUES(24001,'Fixture Anthology','Dell','dell','fixtureanthology',1942,0,0,1000)")
+ c.execute("INSERT INTO issue VALUES(240011,24001,'937','1958-09-00','1958',0,'Fixture & Friends')")
+p=r21_plan('Fixture and Friends','Dell',1960,1962,{'1':None,'2':None},source_only=True,source_verified=True,source_page='https://example.invalid/friends')
+name='Fixture Anthology 937 (Fixture and Friends) (1958) (Dell) (c2c).cbr'
+t=server.catalog_titled_bonus({},name,p);assert t and (t[0]['name'],t[1],t[2])==('Fixture Anthology','937','1958')
+for wrong in (name.replace('937','938'),name.replace('1958','1959'),name.replace('(Dell)','(Other)'),name.replace('Fixture and Friends','Other Friends')):
+ assert not server.catalog_titled_bonus({},wrong,p),wrong
+assert not server.catalog_titled_bonus({'series':'Other'},name,p)
+assert not server.catalog_titled_bonus({},name,{**p,'source_verified':False})
+with sqlite3.connect(gcd_local.INDEX) as c:
+ c.execute("INSERT INTO series VALUES(24002,'Fixture Anthology','Dell','dell','fixtureanthology',1950,0,0,1000)")
+ c.execute("INSERT INTO issue VALUES(240021,24002,'937','1958-09-00','1958',0,'Fixture and Friends')")
+assert not server.catalog_titled_bonus({},name,p)
+print('PASS: exact independently cataloged anthology issue, correct printed issue/date/title/publisher; ambiguous or unrelated editions held.')
+
+p=r21_plan('Fixture Later','Fixture Press',2024,2026,{'1':'2024','2':'2024','3':'2025','4':'2025'},source_verified=True,source_page='https://example.invalid/later')
+bad={'series':'Fixture Later : Other Story','year':'2023','publisher':'Different Press','issue_number':None}
+assert not bundle_import.target_for(bad,'Fixture Later 002 (2023) (digital).cbz',[],p,member_path='Fixture Later 01-04 (2024-2026)/Fixture Later 002 (2023) (digital).cbz')
+print('PASS: contradictory original digital edition title, publisher and date remain held, never force-filed.')
+
+# Revision 25: full catalog spans and scanner labels retain the canonical year.
+with sqlite3.connect(gcd_local.INDEX) as c:
+ c.execute("INSERT INTO series VALUES(25001,'Fixture Magic','DC','dccomics','fixturemagic',1990,0,0,4)")
+ c.executemany("INSERT INTO issue VALUES(?,?,?,?,?,?,?)",[(250011,25001,'1','1990-11-22','1990-11-22',0,''),(250012,25001,'2','1990-12-06','1990-12-06',0,''),(250013,25001,'3','1991-03-28','1991-03-28',0,''),(250014,25001,'4','1991-06-00','1991-05-02',0,'')])
+p=server.bundle_plan({'title':'Fixture Magic #1 – 4 (1990)','kind':'bundle','publisher':'DC Comics'})
+assert p and p['spec']['issue_years']['2']=='1990' and p['spec']['issue_year_options']['2']==['1990','1991'] and p['spec']['issue_label_years']['2']==['1991'],p
+p={**p['spec'],'publisher':'DC Comics','series':'Fixture Magic (1990)'}
+assert bundle_import.target_for({},'Fixture Magic 02 (of 04) (1991) (digital-Empire).cbr',[],p)['year']=='1990'
+assert not bundle_import.target_for({},'Fixture Magic 02 (of 04) (1992).cbr',[],p)
+print('PASS: whole-run expanded catalog endpoint allows a verified November/December following-year scan label; canonical year retained.')
+
+p=r21_plan('Fixture Versus Rival III','DC Comics',1997,1998,{'1':'1997','2':'1997','3':'1998','4':'1998'})
+name='Fixture vs Rival III 004 (1997).cbr'
+path='Fixture vs Rival III 001-004 (1997)/'+name
+assert bundle_import.target_for({},name,[],p,member_path=path)['year']=='1998'
+for wrong in ('Fixture vs Rival III 001-003 (1997)/'+name,'Other 001-004 (1997)/'+name,'Fixture vs Rival III 001-004 (1996)/'+name):
+ assert not bundle_import.target_for({},name,[],p,member_path=wrong),wrong
+assert not bundle_import.target_for({'year':'1997'},name,[],p,member_path=path)
+assert not bundle_import.target_for({},name,[],{**p,'issue_year_options':{'4':['1998','1999']}},member_path=path)
+print('PASS: exact versus/vs alias and dated complete pack series-start label; unique following-year catalog only, wrong directory or embedded date rejected.')
+
+p=r21_plan('Fixture Gladiators','DC Comics',1993,1993,{'1':'1993','2':'1993','3':'1993','4':'1993'})
+name='Fixture Gladiators #01 of 04 [1993] (Scanner).cbz'
+assert bundle_import.target_for({},name,[],p,member_path='Fixture Gladiators 01-04 (1993)/'+name)['number']=='1'
+for wrong in (name.replace('of 04','of 06'),name.replace('[1993]','[1994]'),name.replace('#01','#05')):
+ assert not bundle_import.target_for({},wrong,[],p,member_path='Fixture Gladiators 01-04 (1993)/'+wrong),wrong
+p=r21_plan('Fixture Mask','DC Comics',1997,1997,{'1':'1997','2':'1997'},source_verified=True,source_page='https://example.invalid/mask')
+p['issue_years'].pop('1')
+name='Fixture Mask 01 (of 2).cbr'
+assert bundle_import.target_for({},name,[],p,member_path='Fixture Mask 01-02/'+name)['year']=='1997'
+assert not bundle_import.target_for({},name,[],{**p,'source_verified':False},member_path='Fixture Mask 01-02/'+name)
+assert not bundle_import.target_for({},name,[],p,member_path='Other 01-02/'+name)
+print('PASS: bracketed year and plain of-total, undated exact single-year source-verified full-run directory with one catalog date; conflicting range/date rejected.')
+
+with sqlite3.connect(gcd_local.INDEX) as c:
+ c.execute("INSERT INTO series VALUES(25002,'Fixture Versus Rival II: Battle','DC; Dark Horse','dcdarkhorse','fixtureversusrivaliibattle',1994,0,0,2)")
+ c.executemany("INSERT INTO issue VALUES(?,?,?,?,?,?,?)",[(250021,25002,'1','1994-12-00','1994-10-13',0,''),(250022,25002,'2','1995-03-00','1995-01-19',0,'')])
+p=r21_plan('Fixture Versus Rival II – Battle','DC Comics',1994,1994,{'1':None,'2':None},source_only=True,source_verified=True,source_page='https://example.invalid/copub',
+ issue_targets={n:{'publisher':'DC Comics','series':'Fixture Versus Rival II Battle (1994)'} for n in ('1','2')})
+q=server.enrich_copublished_run(p)
+assert q['catalog_copublished'] and not q['source_only'] and q['issue_targets']==p['issue_targets'] and q['issue_years']=={'1':'1994','2':'1995'},q
+name='Fixture vs Rival II - Battle 001 (1994).cbr';path='Fixture vs Rival II - Battle 001-002 (1994)/'+name
+meta={'series':'Fixture Versus Rival II: Battle','issue_number':'1','publisher':'DC Comics','year':'1993'}
+assert bundle_import.target_for(meta,name,[],q,member_path=path)['year']=='1994'
+for wrong in ({**meta,'publisher':'Other'},{**meta,'series':'Other'},{**meta,'issue_number':'2'},{**meta,'year':'1992'},{**meta,'volume':'1993'}):
+ assert not bundle_import.target_for(wrong,name,[],q,member_path=path),wrong
+name='Fixture vs Rival II - Battle 002 (1994).cbr'
+assert bundle_import.target_for({},name,[],q,member_path='Fixture vs Rival II - Battle 001-002 (1994)/'+name)['year']=='1995'
+assert server.enrich_copublished_run({**p,'publisher':'Marvel'})=={**p,'publisher':'Marvel'}
+with sqlite3.connect(gcd_local.INDEX) as c:
+ c.execute("INSERT INTO series VALUES(25003,'Fixture Versus Rival II: Battle','DC; Another','dcanother','fixtureversusrivaliibattle',1994,0,0,2)")
+ c.executemany("INSERT INTO issue VALUES(?,?,?,?,?,?,?)",[(250031,25003,'1','1994-12-00','1994-10-13',0,''),(250032,25003,'2','1995-03-00','1995-01-19',0,'')])
+assert server.enrich_copublished_run(p)==p
+print('PASS: unique complete co-publisher catalog enriches the existing route without moving files; prior embedded year only with exact identity, mismatches and ambiguous co-publishers held.')
+
+# Revision 26: composable legacy scanner labels and explicit fractional bonus.
+p=r21_plan('Fixture Shadow','Dark Horse',1994,1994,{'1':'1994','2':'1994'})
+n='Fixture Shadow 01 (of 2) [Dark Horse] (1994) (Scanner-DCP) c2c.cbr'
+assert bundle_import.target_for({},n,[],p)['number']=='1'
+for wrong in (n.replace('of 2','of 7'),n.replace('[Dark Horse]','[Other]'),n.replace('(1994)','(1993)'),n.replace(' 01 ',' 03 ')):
+ assert not bundle_import.target_for({},wrong,[],p),wrong
+p=r21_plan('Fixture Play','IDW Publishing',2010,2011,{'1':'2010','2':'2011'})
+n='Fixture Play 02 (of 02) [IDW] (2011) (digital-Empire).cbz'
+assert bundle_import.target_for({},n,[],p)['number']=='2'
+assert not bundle_import.target_for({'publisher':'Other'},n,[],p)
+print('PASS: composite run-total, publisher bracket, year, and scanner label; exact date, publisher and count required.')
+
+p=r21_plan('Fixture Zone','Marvel',2012,2013,{'1':'2012','2':'2013'})
+n='Fixture Zone 02 (of 02) (2012) (digital-HD) (Zone-Empire).cbr'
+ctx='Fixture Zone 01-02 (2012) (digital-HD) (Zone-Empire)/'
+assert bundle_import.target_for({},n,[],p,member_path=ctx+n)['year']=='2013'
+assert not bundle_import.target_for({},n.replace('of 02','of 09'),[],p,member_path=ctx+n)
+assert not bundle_import.target_for({},n,[],p,member_path='Fixture Zone 01-02 (2011) (digital-HD)/'+n)
+p=r21_plan('Fixture Artists','DC Comics',1983,1983,{'1':'1983','2':'1983'})
+n='Fixture Artists 001 - Example Story (1983) 36p.cbr'
+assert bundle_import.target_for({},n,[],p,member_path='Fixture Artists 001-002 (1983)/'+n)['number']=='1'
+assert not bundle_import.target_for({},n,[],p,member_path='Other Artists 001-002 (1983)/'+n)
+assert not bundle_import.target_for({},'Fixture Artists 001 (1984) c2c (Scanner).cbr',[],p)
+assert bundle_import.target_for({},'Fixture Artists 001 (1983) c2c (Scanner).cbr',[],p)['number']=='1'
+print('PASS: full dated parent with multiple scanner tags, exact total and next-year catalog; story subtitle/page count and trailing cover-to-cover labels.')
+
+with sqlite3.connect(gcd_local.INDEX) as c:
+ c.execute("INSERT INTO series VALUES(26001,'Fixture Shooter','London Night Studios','londonnightstudios','fixtureshooter',1996,0,0,5)")
+ c.executemany("INSERT INTO issue VALUES(?,?,?,?,?,?,?)",[(260011,26001,'0','1997-05-10','',0,''),(260012,26001,'1','1996-05-00','1996',0,''),(260013,26001,'1/2','1996-09-00','',0,''),(260014,26001,'2','1996-07-00','',0,''),(260015,26001,'3','1996-08-00','',0,'')])
+p=r21_plan('Fixture Shooter','London Night Studios',1996,1997,{'0':'1997','1':'1996','2':'1996','3':'1996'},totals=5)
+p['issue_segments']={n:'gcd:26001' for n in p['numbers']}
+n='Fixture Shooter 000.5 (1996) (Scanner).cbr'
+assert server.catalog_fractional_bonus({},n,p)['number']=='0.5'
+for wrong in (n.replace('1996','1997'),n.replace('Shooter','Other'),n.replace('000.5','000.7')):
+ assert not server.catalog_fractional_bonus({},wrong,p),wrong
+assert not server.catalog_fractional_bonus({'publisher':'Other'},n,p)
+assert not server.catalog_fractional_bonus({},n,{**p,'issue_segments':{num:'gcd:26002' for num in p['numbers']}})
+print('PASS: explicit fractional bonus matches unique exact catalog volume, publisher, number, and date; ambiguous or unrelated editions held.')
+
+with sqlite3.connect(gcd_local.INDEX) as c:
+ c.execute("INSERT INTO series VALUES(26002,'Fixture Finder: Killer''s Lust','London Night Studios','londonnightstudios','fixturefinderkillerslust',1997,0,0,3)")
+ c.executemany("INSERT INTO issue VALUES(?,?,?,?,?,?,?)",[(260021,26002,'1','1997-02-00','',0,''),(260022,26002,'2','1997-03-00','',0,''),(260023,26002,'3','1997-05-00','',0,'')])
+p=r21_plan('Fixture Finder – Killer Lust','London Night Studios',1997,1997,{'1':'1997','2':'1997'})
+n="Fixture Finder - Killer's Lust 001 (London Night - 1997) (Scanner-HD).cbr"
+assert bundle_import.target_for({},n,[],p)['number']=='1'
+assert not bundle_import.target_for({},n.replace('London Night','Other'),[],p)
+assert not bundle_import.target_for({},n.replace('Killer','Other'),[],p)
+assert not bundle_import.target_for({},n,{},{**p,'publisher':'Other'})
+assert not bundle_import.target_for({},n,[],{**p,'source_only':True})
+print('PASS: exact catalog-confirmed possessive title alias and known publisher abbreviation; unsupported titles/labels rejected.')
+
+p=r21_plan('Fixture Unnumbered','Marvel',1984,1985,{'1':'1984','2':'1985'})
+n='Fixture Unnumbered (1984) (Scanner).cbr'
+assert not bundle_import.target_for({},n,[],p,member_path='Fixture Unnumbered 01-02 (1984-1985)/'+n)
+assert not server.catalog_fractional_bonus({},n,p)
+print('PASS: unnumbered same-title graphic-novel edition never assumed to be missing numbered issue.')
+
+# Revision 27: old scanner names and exact publisher identity.
+p=r21_plan('Fixture Mystery','Ace Magazines [1940s-1950s]',1951,1952,{'1':'1951','2':'1951','3':'1952'})
+ctx='Fixture Mystery (Ace)(1951)(c) 01-03/'
+for n,num in [('Fixture Mystery 001 1951 02.Ace c2c.Cimmerian32.cbz','1'),('Fixture Mystery 002 1951 36pg Ace JVJ Geo.cbz','2'),('Fixture Mystery 003 (1952) 36pg Ace (JVJ-Geo).cbz','3'),('Fixture Mystery 003 [Ace Magazines].cbr','3')]:
+ assert bundle_import.target_for({},n,[],p,member_path=ctx+n)['number']==num,n
+for n in ('Fixture Mystery 001 Ace 1954.cbz','Fixture Mystery 001 Other 1951.cbz','Fixture Mystery 004 Ace 1951.cbz'):
+ assert not bundle_import.target_for({},n,[],p,member_path=ctx+n),n
+n='Fixture Mystery 001 Ace 1951.cbz'
+assert not bundle_import.target_for({},n,[],p,member_path='Fixture Mystery (Other)(1951)(c) 01-03/'+n)
+p=r21_plan('Fixture Bells','Quality Comics',1954,1956,{'1':'1954','2':'1955','3':'1956'})
+ctx='Fixture Bells (Quality)(1954)(c) 01-03/'
+for n,num in [('Fixture Bells 001 Quality Feb 1954 JVJ-Rangerhouse-Soothsayr+a nonny moose.cbz','1'),('Fixture Bells 002 Titansfan RH DaveH.cbz','2'),('Fixture Bells 003 c2c Cvr Upgrade Qualty Dec 1956 ABPC K.cbz','3')]:
+ assert bundle_import.target_for({},n,[],p,member_path=ctx+n)['number']==num,n
+assert not bundle_import.target_for({},'Fixture Bells 002 Random Other Book.cbz',[],p,member_path=ctx+'Fixture Bells 002 Random Other Book.cbz')
+print('PASS: exact catalog-scoped vintage dates, publisher aliases, page count and scanner credits; conflicting date, publisher and range held.')
+
+p=r21_plan('The Fixture Project','DC Comics',1996,1996,{'1':'1996','2':'1996'})
+n='22249 Fixture Project 1 (1996) c2c (DC).cbz'
+assert bundle_import.target_for({},n,[],p,member_path='Fixture Project, The (Paradox)(1996)(c) 01-02/'+n)['number']=='1'
+assert not bundle_import.target_for({},n,[],p,member_path='Other Project, The (Paradox)(1996)(c) 01-02/'+n)
+p=r21_plan('Fixture Days','Western',1979,1980,{'1':'1979','2':'1980'})
+n='Fixture Days 01 [Whitman] (Mar 1979) (C-3PO Scan).cbr'
+assert bundle_import.target_for({},n,[],p)['number']=='1'
+assert not bundle_import.target_for({},n.replace('Whitman','Other'),[],p)
+assert bundle_import.target_for({},'Fixture Days 02 [1980] (Scanner).cbz',[],p)['number']=='2'
+print('PASS: scoped scanner reference prefix, reversed article, dated imprint and bracketed year; wrong publisher rejected.')
+
+# Page category's publisher must yield to a unique exact complete catalog
+# when there is no matched category publisher and source listing is verified.
+with sqlite3.connect(gcd_local.INDEX) as c:
+ c.execute("INSERT INTO series VALUES(27001,'Fixture Rose','Eclipse','eclipse','fixturerose',1983,0,0,2)")
+ c.executemany("INSERT INTO issue VALUES(?,?,?,?,?,?,?)",[(270011,27001,'1','1983-01-00','1982-10',0,''),(270012,27001,'2','1983-11-00','1983-05',0,'')])
+item={'title':'Fixture Rose #1 – 2 (1983)','kind':'bundle','publisher':'DC Comics','page':'https://getcomics.org/dc/fixture-rose/','year':1983}
+old=r21_plan('Fixture Rose','DC Comics',1983,1983,{'1':None,'2':None},source_only=True,source_verified=True,source_page=item['page'],issue_targets={n:{'publisher':'DC Comics','series':'Fixture Rose (1983)'} for n in ('1','2')})
+record={'publisher':'DC Comics','series':'Fixture Rose (1983)','run':old}
+plan=server.source_bundle_fallback(item,records={item['page']:record},states={})
+assert plan['value']['publisher']=='Eclipse' and plan['corrected_source_record']==old and plan['spec']['source_verified']
+with sqlite3.connect(gcd_local.INDEX) as c:
+ c.execute("INSERT INTO series VALUES(27002,'Fixture Rose','Other','other','fixturerose',1983,0,0,2)")
+ c.executemany("INSERT INTO issue VALUES(?,?,?,?,?,?,?)",[(270021,27002,'1','1983-01-00','',0,''),(270022,27002,'2','1983-11-00','',0,'')])
+assert server.exact_bundle_catalog_without_hint(item,old) is None
+print('PASS: unique authoritative exact full catalog can correct source categories; competing complete publishers remain ambiguous.')
+
+# Corrected-route cleanup never removes a nonidentical prior file.
+oldfolder=server.ROOT/'DC Comics'/'Fixture Rose (1983)';newfolder=server.ROOT/'Eclipse'/'Fixture Rose (1983)'
+oldfolder.mkdir(parents=True,exist_ok=True);newfolder.mkdir(parents=True,exist_ok=True)
+for root in (oldfolder,newfolder):
+ (root/'Fixture Rose Issue 001 (1983).cbz').write_bytes(comic(1))
+(oldfolder/'Fixture Rose Issue 002 (1983).cbz').write_bytes(comic(1))
+(newfolder/'Fixture Rose Issue 002 (1983).cbz').write_bytes(comic(2))
+server.make_index()
+run={**old,'source_only':False,'publisher':'Eclipse','issue_targets':{n:{'publisher':'Eclipse','series':'Fixture Rose (1983)'} for n in ('1','2')}}
+assert server.remove_verified_wrong_route_duplicates(old,run)==1
+assert not (oldfolder/'Fixture Rose Issue 001 (1983).cbz').exists() and (newfolder/'Fixture Rose Issue 001 (1983).cbz').is_file()
+assert (oldfolder/'Fixture Rose Issue 002 (1983).cbz').is_file()
+print('PASS: corrected publisher removes only byte-identical verified prior copies; different contents preserved.')
+
+# Later digital scan must independently match several sequential pages and
+# the cover of the catalog-verified sibling; different issues fail.
+import random
+def pattern_archive(path,seed):
+ rng=random.Random(seed)
+ with zipfile.ZipFile(path,'w') as z:
+  for i in range(10):
+   im=Image.new('L',(100,150));grid=Image.new('L',(12,12));grid.putdata([rng.randrange(20,235) for _ in range(144)]);im=grid.resize((100,150));b=io.BytesIO();im.save(b,'JPEG',quality=85);z.writestr(f'{i:02}.jpg',b.getvalue())
+with tempfile.TemporaryDirectory() as d:
+ a=pathlib.Path(d)/'a.cbz';b=pathlib.Path(d)/'b.cbz';other=pathlib.Path(d)/'other.cbz'
+ pattern_archive(a,1);pattern_archive(b,1);pattern_archive(other,2)
+ assert server.bundle_same_issue_images(a,b) and not server.bundle_same_issue_images(a,other)
+ p=r21_plan('Fixture Visual','DC Comics',1951,1952,{'1':'1951','2':'1952'})
+ later='Fixture Visual 001(2016)(Digital)(Scanner).cbz';dated='Fixture Visual 001 (1951).cbz'
+ e=[{'name':dated,'meta':{},'path':a,'member_path':'Fixture Visual 01-02 (1951-1952)/'+dated,'target':bundle_import.target_for({},dated,[],p)}, {'name':later,'meta':{},'path':b,'member_path':'Fixture Visual 01-02 (1951-1952)/'+later,'target':None}]
+ assert bundle_import.verified_digital_duplicates(e,p,server.bundle_same_issue_images)[later]['number']=='1'
+ e[1]['path']=other;assert not bundle_import.verified_digital_duplicates(e,p,server.bundle_same_issue_images)
+ e[1]['path']=b;e[1]['meta']={'issue_number':'2'};assert not bundle_import.verified_digital_duplicates(e,p,server.bundle_same_issue_images)
+print('PASS: later-dated duplicate requires exact numbered sibling plus matching cover and sequential interior pages; unrelated issue/contradictory tags rejected.')
+
+# Revision 28: catalog-scoped scan aliases, actual graphic-novel volumes,
+# and bounded syntax for page counts and alternate scan labels.
+p=r21_plan('Grendel Tales: The Devil May Care','Dark Horse',1995,1996,{'1':'1995','2':'1996'})
+assert bundle_import.target_for({},'Grendel Tales Devil May Care 02.cbr',[],p,member_path='Grendel Tales Devil May Care 01-02/Grendel Tales Devil May Care 02.cbr')['number']=='2'
+assert not bundle_import.target_for({},'Grendel Tales Devil May Care 02.cbr',[],{**p,'publisher':'Other'})
+assert not bundle_import.target_for({},'Grendel Tales Devil May Care 02.cbr',[],{**p,'issue_totals':{'1':6,'2':6}})
+p=r21_plan('The Dirty Pair: Sim Hell','Dark Horse',1993,1993,{'1':'1993','2':'1993'})
+assert bundle_import.target_for({},'Sim Hell 01.cbr',[],p,member_path='Sim Hell 01-02/Sim Hell 01.cbr')['number']=='1'
+assert not bundle_import.target_for({},'Sim Hell 01.cbr',[],{**p,'publisher':'Other'})
+assert not bundle_import.target_for({'issue_number':'2'},'Sim Hell 01.cbr',[],p)
+p=r21_plan('Red Agent','Zenescope Entertainment',2016,2016,{'1':'2016','2':'2016'})
+assert bundle_import.target_for({},'Grimm Fairy Tales Presents Red Agent 001(2016)(Digital)(Scanner).cbr',[],p)['number']=='1'
+assert not bundle_import.target_for({},'Grimm Fairy Tales Presents Red Agent 001(2017)(Digital)(Scanner).cbr',[],p)
+assert not bundle_import.target_for({},'Grimm Fairy Tales Presents Red Agent 001(2016)(Digital)(Scanner).cbr',[],{**p,'publisher':'Other'})
+print('PASS: exact catalog-scoped alternate series titles, publisher, full volume and dates; wrong dates and publishers rejected.')
+
+p=r21_plan('Fixture Terror','Harvey',1952,1953,{'1':'1952','2':'1953'})
+context='Fixture Terror (Harvey) 01-02 (1952-1953)/'
+n='Fixture Terror 002 (Harvey 1953) (c2c) [alt scan] (scanner).cbz'
+assert bundle_import.target_for({},n,[],p,member_path=context+n)['number']=='2'
+assert not bundle_import.target_for({},n.replace('Harvey 1953','Other 1953'),[],p,member_path=context+n)
+assert not bundle_import.target_for({},n.replace('1953','1952'),[],p,member_path=context+n)
+assert not bundle_import.target_for({},n.replace('[alt scan]','[other edition]'),[],p,member_path=context+n)
+assert bundle_import.target_for({},'Fixture Terror 002 (1953) 36pg.cbz',[],p)['number']=='2'
+assert not bundle_import.target_for({},'Fixture Terror 002 (1952) 36pg.cbz',[],p)
+print('PASS: exact publisher-qualified complete parent, alt scan marker and 36pg; conflicting labels remain held.')
+
+p=r21_plan('AloneNotLonely','Markosia Publishing',2021,2025,{'1':None,'2':None,'3':None,'4':None},source_only=True,source_verified=True,source_page='https://example.invalid/verified')
+for n,no in [('AloneNotLonely (2021) (Digital).cbr','1'),('AloneNotLonely2 - Leviathan (2022) (Digital).cbr','2'),('AloneNotLonely3 - The Oneironaut (2025) (Digital).cbr','3'),('AloneNotLonely4 - Dream Logic (2025) (Digital).cbr','4')]:
+ assert bundle_import.target_for({},n,[],p)['number']==no,n
+assert not bundle_import.target_for({},'AloneNotLonely (2022) (Digital).cbr',[],p)
+assert not bundle_import.target_for({},'AloneNotLonely2 - Wrong Story (2022).cbr',[],p)
+assert not bundle_import.target_for({},'AloneNotLonely (2021) (Digital).cbr',[],{**p,'publisher':'Other'})
+print('PASS: independently publisher-listed graphic novel titles map to exact numbered books; unspecified unnumbered editions remain held.')
+
+# Exact reviewed indicia evidence is bound to original bytes and local catalog.
+p=r21_plan('Fixture Detective','DC Comics',2005,2005,{'1':'2005','2':'2005','3':'2005'})
+with tempfile.TemporaryDirectory() as temp:
+ a=pathlib.Path(temp)/'issue.cbz';a.write_bytes(comic(1));other=pathlib.Path(temp)/'other.cbz';other.write_bytes(comic(2))
+ n='Fixture Detective #1 (2006).cbz'
+ e=server.DB.parent/'verified-bundle-identities.json'
+ evidence={'filename':n,'title':'Fixture Detective','number':'1','year':2005,'publisher':'DC Comics','series_id':11,'issue_id':1}
+ e.write_text(json.dumps({server.digest_file(a):evidence}))
+ try:
+  assert server.verified_archive_identity(a,{},n,p)['number']=='1'
+  assert not server.verified_archive_identity(other,{},n,p)
+  assert not server.verified_archive_identity(a,{'issue_number':'2'},n,p)
+  assert not server.verified_archive_identity(a,{'year':'2006'},n,p)
+  assert not server.verified_archive_identity(a,{},n,{**p,'publisher':'Other'})
+  e.write_text(json.dumps({server.digest_file(a):{**evidence,'issue_id':2}}))
+  assert not server.verified_archive_identity(a,{},n,p)
+ finally:e.unlink()
+print('PASS: exact locally attested archive bytes and printed issue identity must agree with unique local catalog and embedded fields; conflicting evidence rejected.')
+
+# R29: precise date/scan annotations, non-contiguous complete run, and
+# numbered translated albums. All tests use synthetic data.
+p=r21_plan('Fixture 80-Page Giant','DC Comics',1999,2000,{'1':'1999','2':'2000'})
+ctx='Fixture 80-Page Giant 01-02 (1999-2000)/'
+for n in ('Fixture 80-Page Giant 02 [2000-06].cbr','Fixture 80-Page Giant 02[2000-06].cbr','Fixture 80-Page Giant 02 (2000) 71p [dc].cbr'):
+ assert bundle_import.target_for({},n,[],p,member_path=ctx+n)['number']=='2',n
+for n in ('Fixture 80-Page Giant 02 [2000-13].cbr','Fixture 80-Page Giant 02 (1999) 71p [dc].cbr','Fixture 80-Page Giant 02 (2000) 71p [Marvel].cbr'):
+ assert not bundle_import.target_for({},n,[],p,member_path=ctx+n),n
+p=r21_plan('Fixture DC','DC Comics',1995,1995,{'1':'1995','2':'1995'})
+n='Fixture DC 01 (1994) c2c (DC) 20904.cbr';ctx='Fixture DC (DC)(1995)(c) 01-02/'
+from unittest.mock import patch
+with patch.object(bundle_import,'catalog_issue_year',return_value=True):
+ assert bundle_import.target_for({},n,[],p,member_path=ctx+n)['year']=='1995'
+ assert not bundle_import.target_for({},n.replace('(DC)','(Marvel)'),[],p,member_path=ctx+n)
+ assert not bundle_import.target_for({},n,[],p,member_path='Wrong 01-02 (1995)/'+n)
+with patch.object(bundle_import,'catalog_issue_year',return_value=False):
+ assert not bundle_import.target_for({},n,[],p,member_path=ctx+n)
+p=r21_plan('Fixture Noncontinuous','Charlton',1967,1968,{'1':'1967','2':'1967','3':'1968','19':'1967'})
+n='Fixture Noncontinuous 003 c2c Charlton Jan 1968 titanfan.cbz'
+assert bundle_import.target_for({},n,[],p,member_path='Fixture Noncontinuous 01-03 + 19 (1967)/'+n)['number']=='3'
+assert not bundle_import.target_for({},n,[],p,member_path='Fixture Noncontinuous 01-03 + 20 (1967)/'+n)
+p=r21_plan('Fixture Harrier','Harrier',1984,1985,{'1':'1984','2':'1985'})
+n='Fixture Harrier 002 (1985-02-harrier) 33p (benedict) [harrier].cbr'
+assert bundle_import.target_for({},n,[],p,member_path='Fixture Harrier 001-002 (1984-1985)/'+n)['number']=='2'
+assert not bundle_import.target_for({},n.replace('[harrier]','[DC]'),[],p,member_path='Fixture Harrier 001-002 (1984-1985)/'+n)
+print('PASS: bounded scan IDs, year-month dates, exact publisher tags, numeric titles, and noncontiguous full catalog parent; conflicting labels rejected.')
+p=r21_plan('Fixture Tome','Delcourt',2018,2019,{'1':None,'2':None},source_only=True,source_verified=True,source_page='https://example.invalid/verified')
+a='Fixture Tome T1 - First Story (2018).cbr';b='Fixture Tome T2 - Last Story (scanlation).cbr';ctx='Fixture Tome (T1-T2)/'
+assert bundle_import.target_for({},a,[],p,member_path=ctx+a)['year']=='2018'
+assert bundle_import.target_for({},b,[],p,member_path=ctx+b)['year']==''
+assert not bundle_import.target_for({},b,[],p,member_path='Other Tome (T1-T2)/'+b)
+assert not bundle_import.target_for({},a.replace('(2018)','(2017)'),[],p,member_path=ctx+a)
+assert not bundle_import.target_for({'issue_number':'1'},b,[],p,member_path=ctx+b)
+print('PASS: exact numbered translated tomes, full source parent and known dates; undated scan remains undated, conflicting identity rejected.')
+
+from unittest.mock import MagicMock
+p=r21_plan('Fixture Split','Marvel',1989,1994,{'1':'1989','2':'1994'},totals=1,issue_segments={'1':'gcd:101','2':'gcd:102'},issue_targets={'1':{'publisher':'Marvel','series':'Fixture Split (1989)'},'2':{'publisher':'Marvel','series':'Fixture Split (1994)'}})
+n='Fixture Split v2 02 (of 02) (1989) (Digital) (Scanner).cbz';ctx='Fixture Split v2 01-02 (1989)/'
+m={'series':'Fixture Split','issue_number':'2','year':'1994','publisher':'Marvel','volume':'2'}
+con=MagicMock()
+row={'name':'Fixture Split','publisher':'Marvel','year':1994,'number':'2 (1)','key_date':'1994-02-00'}
+con.__enter__.return_value.execute.return_value.fetchall.return_value=[row]
+with patch.object(gcd_local,'conn',return_value=con):
+ assert bundle_import.target_for(m,n,[],p,member_path=ctx+n)['series']=='Fixture Split (1994)'
+ for bad in ({**m,'year':'1993'},{**m,'volume':'3'},{**m,'publisher':'DC Comics'},{**m,'issue_number':'1'}):
+  assert not bundle_import.target_for(bad,n,[],p,member_path=ctx+n)
+ assert not bundle_import.target_for(m,n,[],p,member_path='Other Split v2 01-02 (1989)/'+n)
+ con.__enter__.return_value.execute.return_value.fetchall.return_value=[]
+ assert not bundle_import.target_for(m,n,[],p,member_path=ctx+n)
+print('PASS: cross-volume filename start year requires precise later catalog segment, matching embedded metadata and full numbered volume context.')
+# Revision 30: complete integer listing includes a separately cataloged half issue.
+with sqlite3.connect(gcd_local.INDEX) as c:
+ c.execute("INSERT INTO series VALUES(30001,'Fixture Fractional Run','Image','image','fixturefractionalrun',2000,0,0,4)")
+ for i,n,y in [(1,'1','2000'),(2,'2','2001'),(3,'2.5','2001'),(4,'3','2002')]:
+  c.execute("INSERT INTO issue VALUES(?,30001,?,?,'',0,'')",(300010+i,n,y+'-01-00'))
+item30={'title':'Fixture Fractional Run #1 – 3 (2000)','kind':'bundle','year':2000,'number':'','page':'https://getcomics.org/other-comics/fixture-fractional-run/','tags':['Image'],'listed':int(time.time()),'publisher':'Image'}
+plan30=server.bundle_plan(item30)
+assert plan30 and plan30['spec']['end_year']==2002 and plan30['spec']['issue_years']['3']=='2002',plan30
+old30=r21_plan('Fixture Fractional Run','Image',2000,2000,{'1':None,'2':None,'3':None},source_only=True,source_verified=True,source_page=item30['page'])
+old30['issue_targets']={n:{'publisher':'Image','series':'Fixture Fractional Run (2000)'} for n in old30['numbers']}
+records30={item30['page']:{'run':old30,'publisher':'Image','series':'Fixture Fractional Run (2000)'}}
+enriched30=server.source_bundle_fallback(item30,plan30,{},records30)['spec']
+assert enriched30['catalog_enriched'] and enriched30['issue_targets']==old30['issue_targets'] and enriched30['end_year']==2002
+n='Fixture Fractional Run 002.5 (2001) (Digital).cbz'
+assert server.catalog_fractional_bonus({},n,enriched30)['number']=='2.5'
+assert not server.catalog_fractional_bonus({},n.replace('002.5','003.5'),enriched30)
+assert not server.catalog_fractional_bonus({'publisher':'Marvel'},n,enriched30)
+assert not server.catalog_fractional_bonus({},n.replace('2001','2002'),enriched30)
+partial30=server.bundle_plan({**item30,'title':'Fixture Fractional Run #1 – 2 (2000)'});assert not server.bundle_metadata_ready(partial30)
+print('PASS: exact complete numbered pack expands dates despite a cataloged fractional bonus, upgrades saved source record without changing its route, and rejects unrelated fractional labels.')
+
+p=r21_plan('Marineman','Image',2010,2011,{'1':'2010','2':'2011'})
+n="Ian Churchill's Marineman 02 [Image] (2011) (Minutemen-DTs).cbz"
+ctx="Ian Churchill's Marineman 01-02 (2010-2011)/"
+assert bundle_import.target_for({},n,[],p,member_path=ctx+n)['number']=='2'
+assert not bundle_import.target_for({},n.replace('2011','2010'),[],p,member_path=ctx+n)
+assert not bundle_import.target_for({},n,[],{**p,'publisher':'Marvel'},member_path=ctx+n)
+assert not bundle_import.target_for({},n,[],{**p,'issue_totals':{'1':6,'2':6}},member_path=ctx+n)
+p=r21_plan('The Bleiberg Project','Europe Comics',2017,2019,{'1':'2017','2':'2017','3':'2019'})
+ctx='The Bleiberg Project 01-03 (2017-2019)/'
+for n,num in [('The Bleiberg Project 01 Ghosts of the Past (2017) (Digital) (Europe Comics).cbr','1'),('The Bleiberg Project 02 Deep Zone (Digital) (Europe Comics).cbr','2')]:
+ assert bundle_import.target_for({},n,[],p,member_path=ctx+n)['number']==num
+ assert not bundle_import.target_for({},n,[],p,member_path='Wrong Parent/'+n)
+ assert not bundle_import.target_for({},n.replace('Europe Comics','Other'),[],p,member_path=ctx+n)
+assert not bundle_import.target_for({},'The Bleiberg Project 02 Other Story (Digital) (Europe Comics).cbr',[],p,member_path=ctx+'The Bleiberg Project 02 Other Story (Digital) (Europe Comics).cbr')
+print('PASS: exact creator-branded alias and publisher-listed album subtitles; wrong titles, publishers, publication dates and incomplete catalog runs rejected.')
+
+with sqlite3.connect(gcd_local.INDEX) as c:
+ c.execute("INSERT INTO series VALUES(30002,'The Red Star: Sword of Lies','Archangel Studios','archangelstudios','theredstarswordoflies',2006,0,0,3)")
+ for i in range(1,4):c.execute("INSERT INTO issue VALUES(?,30002,?,'','',0,'')",(300020+i,str(i)))
+p=r21_plan('The Red Star: Sword of Lies','Crossgen',2006,2008,{'1':'2006','2':'2007','3':'2008'})
+value={'id':20508,'title':'The Red Star: Sword of Lies','publisher':'Crossgen','start_year':2006,'count':3}
+spec={**p,'issue_segments':{n:20508 for n in p['numbers']}}
+plan={'spec':spec,'value':value,'segments':[{'value':value,'numbers':p['numbers']}],'folder':None}
+corrected=server.corrected_original_bundle_catalog(plan)
+assert corrected['value']['publisher']=='Archangel Studios' and corrected['spec']['corrected_original_publisher']
+assert server.corrected_original_bundle_catalog({**plan,'value':{**value,'publisher':'Other'}})['value']['publisher']=='Other'
+run={**corrected['spec'],'publisher':'Archangel Studios','series':'The Red Star - Sword of Lies (2006)','issue_targets':{n:{'publisher':'Archangel Studios','series':'The Red Star - Sword of Lies (2006)'} for n in p['numbers']}}
+m={'series':'The Red Star: Sword of Lies','publisher':'Marvel','volume':'2006','issue_number':'1','year':'2006'}
+n='The Red Star - Sword of Lies 001 (2006) (Digital-HD).cbz'
+assert bundle_import.target_for(m,n,[],run)['publisher']=='Archangel Studios'
+for bad in ({**m,'year':'2007'},{**m,'publisher':'Other'},{**m,'volume':'2007'},{**m,'issue_number':'2'}):
+ assert not bundle_import.target_for(bad,n,[],run)
+assert not bundle_import.verified_original_publisher(m,'Crossgen',run['series'],'1','2006')
+print('PASS: known printed-original publisher correction requires exact complete GCD catalog and matching volume/issue/date; contradictory labels rejected.')
