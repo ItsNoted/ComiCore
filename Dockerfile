@@ -7,6 +7,7 @@ COPY src ./src
 RUN npm run build
 
 FROM python:3.12-alpine
+LABEL org.opencontainers.image.source="https://github.com/ItsNoted/comics"
 RUN apk add --no-cache libarchive-tools libarchive 7zip poppler-utils && pip install --no-cache-dir Pillow
 WORKDIR /app
 RUN mkdir -p /app/data /comics
