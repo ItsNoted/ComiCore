@@ -1,7 +1,7 @@
-# Security Status
+# Security status
 
-**Status:** Daily security rotation configured December 28, 2026 (ET).
+**Checked:** 2026-12-29 (Eastern)
 
-**Current revision:** `c6775d61ff4305163130aae7e6f437fc53cbfe0f`
+**Revision reviewed:** `main@edc3e72e1b5b262d017775d00f90831d6da522e8`
 
-The first scheduled Gitleaks, Semgrep and Trivy audit is pending. No scan results or security assurances are claimed yet. No deployment performed.
+Gitleaks, Semgrep and fresh Trivy source/isolated-runtime scans completed; published image access was unavailable and three static parsing diagnostics remain. A tested [runtime package update](https://github.com/ItsNoted/ComiCore/pull/1) reduces high-severity package findings from 13 to 9; upstream proxy dependencies remain pending. No deployment.
