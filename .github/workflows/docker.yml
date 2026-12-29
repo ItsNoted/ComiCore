@@ -19,6 +19,8 @@ jobs:
       - name: Clean-install regression
         run: |
           docker run --rm -i --network none -e COMICS_MANUAL_ONLY=1 -e COMICS_HOST=127.0.0.1 -e COMICS_LAN=127.0.0.0/8 --entrypoint python3 ghcr.io/itsnoted/comicore:latest - < tests/clean-install-regression.py
+      - name: Container startup regression
+        run: sh tests/container-startup.sh ghcr.io/itsnoted/comicore:latest
       - name: Publish tested image
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}

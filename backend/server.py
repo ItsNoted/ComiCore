@@ -1801,7 +1801,8 @@ if __name__=='__main__':
             if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='series_stats'").fetchone():
                 rebuild_series_stats(c);c.commit()
             else:init_series_stats(c);add_tracked_placeholders(c);c.commit()
-    remember_cached_coverage()
+    if not DB.exists():make_index()
+    if DB.exists():remember_cached_coverage()
 
     if '--file-completed' in sys.argv:
         _,ident,pub,series,num,year=sys.argv[1:]
@@ -1815,7 +1816,7 @@ if __name__=='__main__':
             job.update(target=target,filed=True,filename=dest.name,location=str(dest),error=None,finished=time.time());downloads.persist()
         print('Filed:',dest);sys.exit(0)
     if '--index' in sys.argv:make_index();sys.exit(0 if DB.exists() and not INDEX_ERROR else 1)
-    if os.environ.get('COMICS_MANUAL_ONLY',os.environ.get('COMICS_TEST_MANUAL_ONLY'))=='1':reconcile_test_inbox()
+    if DB.exists() and os.environ.get('COMICS_MANUAL_ONLY',os.environ.get('COMICS_TEST_MANUAL_ONLY'))=='1':reconcile_test_inbox()
     threading.Thread(target=index_loop,daemon=True).start()
     threading.Thread(target=offline_scan_loop,daemon=True,name='gcd-offline-coverage').start()
     if os.environ.get('COMICS_MANUAL_ONLY',os.environ.get('COMICS_TEST_MANUAL_ONLY'))!='1':

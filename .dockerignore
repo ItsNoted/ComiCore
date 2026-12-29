@@ -19,3 +19,8 @@ __pycache__
 *.cbt
 *.pdf
 public/assets/discover
+**/data
+**/node_modules
+**/dist
+**/__pycache__
+docs/screenshots

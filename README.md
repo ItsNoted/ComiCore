@@ -1,40 +1,53 @@
 # Comicore
 
-A self-hosted comic library browser, reader and download manager. Discover recent single issues, organize your own library by publisher and series, and read your comics in the browser.
+![Comicore desktop and mobile discovery](docs/screenshots/readme-hero.webp)
 
-## Quick start
-
-```sh
-docker compose up -d --build
-```
-
-Open [http://localhost:18872](http://localhost:18872). The first-run setup lets you set an admin password and optionally add a Comic Vine key. The default Compose binds to localhost; for private LAN or Tailscale access, set `COMICORE_BIND`, `COMICORE_HOST` and `COMICORE_ORIGIN` to your chosen private address and matching URL. Do not expose the service directly to the Internet.
-
-Mount your library in `./comics` (or change the Compose mount). Comicore stores its database, settings and credentials in `./data`. Completed issues are filed as `Publisher/Series/Issue` without overwriting existing files.
+A self-hosted comic library manager with issue discovery, organized collections and a built-in reader.
 
 ## Features
 
-- Discover recent single issues, with twice-daily feed checks and optional Comic Vine metadata.
-- Add a series or download an issue independently of a Comic Vine key; partial source-backed catalogs remain explicitly partial.
-- Live transfer progress, pause/resume where supported by the source, cancel and clear queue, completion tracking, and a browser reader for CBZ, CBR and PDF.
-- Recently added first on Home; added series hidden by default in Discover.
-- Optional password protection and local-time retry timestamps.
+- Responsive [Mantine](https://mantine.dev/) interface with collapsible navigation.
+- Discover recent single issues, browse by publisher and add series to your library.
+- Browse comics by publisher or series, with recently added titles first.
+- Built-in reader for CBZ, CBR and PDF files.
+- Live transfer progress, pause/resume, queue cancellation and automatic filing into publisher and series folders.
+- Collection completion and library health insights.
+- Guided onboarding with optional password protection and Comic Vine metadata.
 
-Check All lookups wait at least 2.5 seconds between checks and honor provider Retry-After pauses. Only use sources and files you are authorized to access.
+## Quick start
 
-## Configuration
+Save this as `compose.yaml`:
 
-The app can also run natively with Python 3.10+, Pillow, SQLite with FTS5, libarchive, 7-Zip, Poppler utilities and Node.js 20+.
-
-```sh
-npm ci
-npm run build
-python3 -m pip install Pillow
-COMICS_ROOT=/path/to/Comics python3 server.py
+```yaml
+services:
+  comicore:
+    image: ghcr.io/itsnoted/comicore:latest
+    ports:
+      - "127.0.0.1:18872:8080"
+    volumes:
+      - ./data:/app/data
+      - ./comics:/comics
+    restart: unless-stopped
 ```
 
-Native defaults to `127.0.0.1:18872`. Configure `COMICS_HOST`, `COMICS_PORT`, and `COMICS_LAN` for your private network. Docker enables manual-only mode by default; set `COMICS_MANUAL_ONLY=0` to enable the background following workflow, and configure optional `COMICS_NTFY_URL` for automatic-download notifications.
+Run:
 
-Get a [Comic Vine API key](https://comicvine.gamespot.com/api/) from the provider. Optional keys and other credentials are stored locally in `data/`, never in source. A compatible local GCD metadata index, if supplied, lives at `data/gcd-local-index.sqlite3`. GCD metadata is CC BY-SA 4.0. See [Grand Comics Database](https://www.comics.org/).
+```sh
+docker compose up -d
+```
 
-No comic files, personal configuration, cached provider artwork, private library databases, API keys, or download history are included in this repository.
+Open [http://localhost:18872](http://localhost:18872). Set your admin password during onboarding and optionally enter a [Comic Vine API key](https://comicvine.gamespot.com/api/). You can skip the key and configure it later in Settings.
+
+Place your comics in `./comics` or change the left side of the volume mapping to your existing library path. Keep `./data` backed up; it holds settings, credentials and the library index.
+
+For LAN access, private registry authentication, updates and source builds, see the [installation guide](docs/INSTALL.md).
+
+## Project structure
+
+- `frontend/`: React and Mantine interface.
+- `backend/`: Python server, library index, metadata and transfer management.
+- `docker/`: container startup, private HTTP proxy and archive utilities.
+- `docs/`: installation instructions and screenshot.
+- `tests/`: fresh-install regression tests.
+
+Comicore is intended for private networks and files you are authorized to access. Your personal data, credentials and comic files are not part of the repository.

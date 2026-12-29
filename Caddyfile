@@ -11,19 +11,21 @@
 :8080 {
   header X-Robots-Tag "noindex, nofollow"
   @badhost not host {$COMICORE_HOST:localhost}
-  respond @badhost 403
   @post_allowed {
     method POST
     header Origin {$COMICORE_ORIGIN:http://localhost:18872}
   }
   @post method POST
-  handle @post_allowed {
-    import comicore_upstream
-  }
-  handle @post {
-    respond 403
-  }
-  handle {
-    import comicore_upstream
+  route {
+    respond @badhost 403
+    handle @post_allowed {
+      import comicore_upstream
+    }
+    handle @post {
+      respond 403
+    }
+    handle {
+      import comicore_upstream
+    }
   }
 }
