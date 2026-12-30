@@ -244,9 +244,29 @@ def catalog_scan_label(stem,preferred,member_path):
         if not y or y not in opts:return stem
     return f'{m[1]} {n} ({y})'
 
+def verified_alternate_edition(meta,publisher,series,num,year):
+    # The creator's official Alpha Eve release list identifies Frame Trap
+    # as issue 4: https://globalcomix.com/c/freakier-than-normal .
+    # The Antarctic Press print issue is GCD 2650583 (2024-08-07).
+    # Match only this exact original digital issue; never treat unrelated
+    # alternate publishers/year labels as interchangeable.
+    if (comicvine.publisher(publisher)!='antarcticpress' or title_key(series)!='freakierthannormal'
+        or not str(series).endswith('(2024)') or num!='4' or year!='2024'
+        or comicvine.publisher(meta.get('publisher'))!='alphaeve'
+        or title_key(meta.get('series'))!='freakierthannormalframetrap'
+        or str(meta.get('year') or '')!='2023' or str(meta.get('month') or '')!='2'
+        or (meta.get('issue_number') and comicvine.number(meta.get('issue_number'))!='4')
+        or meta.get('volume')):return False
+    try:
+        with gcd_local.conn() as c:
+            r=c.execute('SELECT s.name,s.publisher,s.year,i.number,i.key_date,i.on_sale_date FROM series s JOIN issue i ON i.series_id=s.id WHERE s.id=213953 AND i.id=2650583').fetchall()
+        return len(r)==1 and title_key(r[0]['name'])=='freakierthannormal' and comicvine.publisher(r[0]['publisher'])=='antarcticpress' and r[0]['year']==2024 and comicvine.number(r[0]['number'])=='4' and '2024-08-07' in (r[0]['key_date'],r[0]['on_sale_date'])
+    except (sqlite3.Error,OSError,ValueError,TypeError):return False
+
 def verified_original_publisher(meta,publisher,series,num,year):
     """Exact catalog-confirmed original publisher despite mislabeled digital ComicInfo.
     Scope this exception to the title/volume whose printed covers and catalog agree."""
+    if verified_alternate_edition(meta,publisher,series,num,year):return True
     if (comicvine.publisher(publisher)!='archangelstudios' or
         title_key(series)!='theredstarswordoflies' or not str(series).endswith('(2006)') or
         comicvine.publisher(meta.get('publisher')) not in {'marvel','crossgen'} or
@@ -368,6 +388,54 @@ def target_for(meta,name,series_rows,preferred=None,member_path=None):
     # never strip arbitrary title text or conflicting year evidence.
     filename_stem=pathlib.PurePosixPath(name).stem
     if preferred:
+        # Match a catalog-confirmed alternate edition without altering the
+        # file's embedded original publication metadata.
+        digital=re.fullmatch(r'(.+?)\s+(?:#|Issue\s+)?0*(\d+)\s*\(((?:18|19|20)\d{2})\)\s*\(digital\)(?:\s*\([^()]{1,80}\))?',filename_stem,re.I)
+        if digital and not preferred.get('source_only') and title_key(digital[1]) in keys:
+            n=comicvine.number(digital[2]);route=(preferred.get('issue_targets') or {}).get(n) or preferred
+            actual=(preferred.get('issue_years') or {}).get(n)
+            if (n in preferred['numbers'] and digital[3]==str(meta.get('year') or '') and
+                actual in ((preferred.get('issue_year_options') or {}).get(n) or []) and
+                str((preferred.get('issue_segments') or {}).get(n))=='gcd:213953' and
+                member_context(member_path,preferred,require_dates=True) and
+                verified_alternate_edition(meta,route['publisher'],route['series'],n,actual)):
+                return {'publisher':route['publisher'],'series':route['series'],'number':n,'year':actual,'verified_bundle_titles':sorted(keys|{title_key(meta['series'])}),**({'source_verified':True,'source_page':preferred['source_page']} if preferred.get('source_verified') else {})}
+        # Older scans sometimes print a volume START year separately and a
+        # month/year label. Verify the month and issue against the exact GCD
+        # segment before normalizing; do not discard conflicting metadata.
+        monthly=re.fullmatch(r'(.+?)\s+V(?:ol(?:ume)?\.?)?\s*((?:18|19|20)\d{2})\s+(?:#|Issue\s+)?0*(\d+)\s*\(([A-Za-z]+),?\s+((?:18|19|20)\d{2})\)',filename_stem,re.I)
+        if monthly and not preferred.get('source_only') and title_key(monthly[1]) in keys:
+            n=comicvine.number(monthly[3]);route=(preferred.get('issue_targets') or {}).get(n) or preferred;seg=str((preferred.get('issue_segments') or {}).get(n,''));y=monthly[5]
+            if n not in preferred['numbers'] or y not in ((preferred.get('issue_year_options') or {}).get(n) or []) or str(comicvine.clean_series(route['series'])[1])!=monthly[2]:return None
+            try:
+                import datetime
+                month=datetime.datetime.strptime(monthly[4],'%B').month
+                prefix=f'{y}-{month:02d}'
+                if seg.startswith('gcd:'):
+                    with gcd_local.conn() as c:
+                        dated=[r for r,k,_ in gcd_local.catalog_number_rows(c.execute('SELECT number,key_date,on_sale_date FROM issue WHERE series_id=?',(int(seg[4:]),)).fetchall()) if k==n]
+                    if len(dated)!=1 or not any(str(dated[0][k] or '').startswith(prefix) for k in ('key_date','on_sale_date')):return None
+                elif seg.isdigit():
+                    # Comic Vine catalog-backed scans need exact embedded
+                    # identity as well as the independently cached month.
+                    if (not member_context(member_path,preferred,require_dates=True) or not title or title_key(title) not in keys or num!=n
+                        or not pub or not same_scan_publisher(pub,route['publisher']) or year!=y or str(meta.get('volume') or '')!=monthly[2]
+                        or (meta.get('month') and int(meta['month'])!=month)):return None
+                    dated=[i for i in comicvine.cache_get('series-issues',seg) or [] if str(i.get('volume',{}).get('id'))==seg and title_key(i.get('volume',{}).get('name')) in keys and comicvine.number(i.get('issue_number'))==n]
+                    if len(dated)!=1 or not any(str(dated[0].get(k) or '').startswith(prefix) for k in ('cover_date','store_date')):return None
+                else:return None
+            except (ValueError,OSError,sqlite3.Error,TypeError,KeyError):return None
+            filename_stem=f'{monthly[1]} {n} ({y})'
+        # An explicitly printed volume number verified across an entire GCD run
+        # can establish a first issue's real year even when its filename uses
+        # the immediately preceding advertised start year. Require matching
+        # publisher annotations, exact title/number and verified catalog date.
+        oldlabel=re.fullmatch(r'(.+?)\s+(?:#|Issue\s+)?0*(\d+)\s*\(((?:18|19|20)\d{2})-([^()]{1,60})\)\s*\d+p\s*\[([^\[\]]{1,60})\]',filename_stem,re.I)
+        if oldlabel and preferred.get('verified_printed_volume') and not preferred.get('source_only') and title_key(oldlabel[1]) in keys:
+            n=comicvine.number(oldlabel[2]);route=(preferred.get('issue_targets') or {}).get(n) or preferred;seg=str((preferred.get('issue_segments') or {}).get(n,''));actual=(preferred.get('issue_years') or {}).get(n);label=oldlabel[3]
+            if (n!='1' or n not in preferred['numbers'] or not seg.startswith('gcd:') or not actual or label!=str(preferred['year']) or int(actual)!=int(label)+1 or actual!=str(comicvine.clean_series(route['series'])[1]) or actual not in ((preferred.get('issue_year_options') or {}).get(n) or []) or not same_scan_publisher(oldlabel[4],route['publisher']) or not same_scan_publisher(oldlabel[5],route['publisher'])):return None
+            if (title and not same_title(title,oldlabel[1])) or (num and num!=n) or (pub and not same_scan_publisher(pub,route['publisher'])) or (year and year not in (label,actual)):return None
+            filename_stem=f'{oldlabel[1]} {n} ({actual})';year=actual
         if not preferred.get('source_only') and member_context(member_path,preferred,require_dates=True):
             filename_stem=re.sub(r'(?i)(?<=\))\s*\[alt scan\](?=\s*(?:\(|$))','',filename_stem)
         # Publisher's individually listed graphic novel volumes, not generic

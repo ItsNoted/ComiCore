@@ -229,3 +229,34 @@
 .comicore-settings-switch{background:linear-gradient(115deg,#312923,#242326 70%);border-color:#60482e;min-width:0}
 .comicore-settings-switch.is-enabled{background:linear-gradient(115deg,#503018,#2a2522 80%);border-color:#ac6732}
 @media(max-width:750px){.comicore-settings-page{padding-top:18px!important}.comicore-settings-section{grid-template-columns:1fr;gap:12px}.comicore-settings-switch{padding:12px}}
+
+/* Mobile bottom navigation follows MediaCore's five evenly spaced tabs. */
+.comicore-bottom-nav{display:none}
+@media(max-width:767px){
+ .comicore-app .mantine-AppShell-main{padding-bottom:calc(64px + env(safe-area-inset-bottom,0px))!important}
+ .comicore-bottom-nav{position:fixed;inset:auto 0 0;z-index:150;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));box-sizing:border-box;padding:3px max(4px,env(safe-area-inset-right,0px)) calc(3px + env(safe-area-inset-bottom,0px)) max(4px,env(safe-area-inset-left,0px));background:#202124;border-top:1px solid var(--mantine-color-dark-4)}
+ .comicore-bottom-link{min-height:48px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;text-decoration:none;color:var(--mantine-color-dimmed);border-radius:5px;line-height:1;min-width:0;-webkit-tap-highlight-color:transparent}
+ .comicore-bottom-link[aria-current="page"]{color:#ff9b43;background:rgba(255,155,67,.085)}
+ .comicore-bottom-link:focus-visible{outline:2px solid #ff9b43;outline-offset:-2px}
+ .comicore-bottom-icon{position:relative;display:flex;align-items:center;justify-content:center;height:22px}
+ .comicore-bottom-label{font-size:10px!important;line-height:1.1;white-space:nowrap;color:inherit}
+ .comicore-bottom-badge{position:absolute;top:-5px;left:calc(100% - 5px);min-width:16px;width:max-content;max-width:none;height:16px;padding-inline:4px;color:#1b1510;background:#ff9b43;font-size:10px;font-variant-numeric:tabular-nums;line-height:1;border:1px solid #202124;overflow:visible}.comicore-bottom-badge .mantine-Badge-label{width:max-content;max-width:none;overflow:visible;white-space:nowrap;text-overflow:clip}
+}
+/* The exact supplied CC mark, cropped visually to its nonempty center. */
+.comicore-collapsed .comicore-brand-row{height:64px;padding:0;flex-direction:column;gap:5px!important;justify-content:center;align-items:center}
+.comicore-closed-logo{display:block;position:relative;width:48px;aspect-ratio:880/400;overflow:hidden;flex-shrink:0}
+.comicore-closed-logo img{position:absolute;width:116.364%;height:auto;max-width:none;left:-7.955%;top:-77.5%;display:block}
+/* Match MediaCore's left-aligned mobile wordmark, with tools pinned right. */
+@media(max-width:61.99em){.comicore-mobile-bar{justify-content:flex-start!important;gap:10px!important}.comicore-mobile-bar>.comicore-shell-brand{margin-right:auto;min-width:0;flex-shrink:1}.comicore-mobile-bar>.mantine-Group-root:last-child{flex-shrink:0}}
+
+/* Downloads: genuine Mantine segmented navigation, full width on mobile. */
+.downloads-submenu .downloads-view-switch{background:#1a1b1e;border:1px solid #343237;padding:3px}
+.downloads-submenu .downloads-view-switch .mantine-SegmentedControl-indicator{background:#a7662f;box-shadow:none}
+.downloads-submenu .downloads-view-switch .mantine-SegmentedControl-label{font-size:12px;font-weight:600}
+.downloads-submenu .downloads-view-switch .mantine-SegmentedControl-label[data-active]{color:#fff5e8!important}
+@media(max-width:750px){
+ .comicore-app .downloads-submenu{align-items:stretch;gap:9px;margin:15px 0 13px}
+ .comicore-app .downloads-submenu>h2{align-self:flex-start;text-align:left;font-size:22px;font-weight:700;line-height:1.2;letter-spacing:-.025em;margin:0}
+ .downloads-submenu .downloads-view-switch{width:100%;display:flex}
+ .downloads-submenu .downloads-view-switch .mantine-SegmentedControl-label{font-size:clamp(11px,3.15vw,13px);padding:7px 3px;white-space:nowrap}
+}

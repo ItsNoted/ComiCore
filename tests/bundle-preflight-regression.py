@@ -1068,3 +1068,32 @@ for bad in ({**m,'year':'2007'},{**m,'publisher':'Other'},{**m,'volume':'2007'},
  assert not bundle_import.target_for(bad,n,[],run)
 assert not bundle_import.verified_original_publisher(m,'Crossgen',run['series'],'1','2006')
 print('PASS: known printed-original publisher correction requires exact complete GCD catalog and matching volume/issue/date; contradictory labels rejected.')
+
+# A confirmed original digital edition and explicit volume-year/month scans.
+# These are synthetic metadata records only; no external comic content.
+from unittest.mock import patch
+import comicvine as cv
+with sqlite3.connect(gcd_local.INDEX) as c:
+ c.execute("INSERT INTO series VALUES(213953,'Freakier Than Normal','Antarctic Press','antarcticpress','freakierthannormal',2024,0,1,7)")
+ c.execute("INSERT INTO issue VALUES(2650583,213953,'4','2024-08-07','2024-08-07',0,'')")
+freak={'title':'Freakier Than Normal','canonical_title':'Freakier Than Normal','series':'Freakier Than Normal (2024)','publisher':'Antarctic Press','numbers':[str(i) for i in range(1,8)],'year':2024,'end_year':2026,'issue_year_options':{'4':['2024']},'issue_years':{'4':'2024'},'issue_segments':{str(i):'gcd:213953' for i in range(1,8)},'issue_totals':{str(i):7 for i in range(1,8)}}
+m={'series':'Freakier Than Normal : Frame Trap','publisher':'Alpha Eve','year':'2023','month':'2'}
+f='Freakier Than Normal 004 (2023) (digital) (Fixture).cbz'; parent='Freakier Than Normal 001-007 (2024-2026)/'
+t=bundle_import.target_for(m,f,[],freak,parent+f)
+assert t and t['number']=='4' and t['year']=='2024' and bundle_import.verified_original_publisher(m,t['publisher'],t['series'],t['number'],t['year']),t
+for wrong in [{**m,'publisher':'Other'},{**m,'series':'Freakier Than Normal : Other Story'},{**m,'year':'2022'},{**m,'issue_number':'5'}]:
+ assert bundle_import.target_for(wrong,f,[],freak,parent+f) is None,wrong
+assert bundle_import.target_for(m,f.replace('004','005'),[],freak,parent+f.replace('004','005')) is None
+assert bundle_import.target_for(m,f,[],freak,'Other 001-007 (2024-2026)/'+f) is None
+gold={'title':'Fixture Summer Special','canonical_title':'Fixture Summer Special','publisher':'Fixture Press','series':'Fixture Summer Special (2007)','numbers':['1','2','3','4'],'year':2007,'end_year':2008,'issue_year_options':{'3':['2008'],'4':['2008']},'issue_years':{'3':'2008','4':'2008'},'issue_segments':{str(i):9001 for i in range(1,5)},'issue_totals':{str(i):4 for i in range(1,5)}}
+entries=[{'volume':{'id':9001,'name':'Fixture Summer Special'},'issue_number':'3','cover_date':'2008-04-01'},{'volume':{'id':9001,'name':'Fixture Summer Special'},'issue_number':'4','cover_date':'2008-11-01'}]
+with patch.object(cv,'cache_get',side_effect=lambda kind,key:entries if (kind,key)==('series-issues','9001') else None):
+ for issue,month,mi in [(3,'April','4'),(4,'November','11')]:
+  f=f'Fixture Summer Special Vol.2007 #{issue:02d} ({month}, 2008).cbz';parent='Fixture Summer Special 001-004 (2007-2008)/'
+  m={'series':'Fixture Summer Special','issue_number':str(issue),'volume':'2007','publisher':'Fixture Press','year':'2008','month':mi}
+  t=bundle_import.target_for(m,f,[],gold,parent+f);assert t and t['number']==str(issue) and t['year']=='2008',t
+  for wrong in [{**m,'month':'1'},{**m,'publisher':'Other'},{**m,'volume':'2008'},{**m,'issue_number':'5'}]:
+   assert bundle_import.target_for(wrong,f,[],gold,parent+f) is None,wrong
+  assert bundle_import.target_for(m,f.replace(month,'January'),[],gold,parent+f) is None
+  assert bundle_import.target_for(m,f.replace('Vol.2007','Vol.2008'),[],gold,parent+f) is None
+print('PASS: independently confirmed alternate edition, volume/date format and conflicting metadata rejection.')

@@ -24,3 +24,8 @@
 .discover-card-message{margin-top:4px;line-height:1.3;white-space:normal;overflow-wrap:anywhere}
 .discover-card-actions .mantine-Button-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:767px){.discover-card-actions .mantine-Button-root{padding-inline:6px;font-size:11px}}
+
+/* Brief, non-blocking single-issue confirmation. */
+.discover-add-toast{position:fixed;z-index:1000;left:50%;top:50%;transform:translate(-50%,-50%);max-width:calc(100vw - 32px);pointer-events:none}
+.discover-add-toast .mantine-Notification-root{width:max-content;max-width:100%;padding:12px 18px 12px 12px}
+.discover-add-toast .mantine-Notification-title{margin:0;font-size:14px;white-space:nowrap}

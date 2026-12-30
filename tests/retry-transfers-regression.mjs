@@ -16,3 +16,18 @@ let blockedCalls=0;
 r=await retryTransfers([{...batch,blocklisted:true}],async()=>{blockedCalls++;return {id:'unexpected'}});
 assert.equal(blockedCalls,0);assert.equal(r.failed,1);
 console.log('PASS: blocklisted bundle cannot be retried from download history.');
+import {queueUsage} from '../frontend/src/queue-usage.mjs';
+const queueJobs=['lookup_queued','finding','queued','downloading','filing','paused','pausing','failed','complete','unmatched'].map(status=>({status}));
+assert.equal(queueUsage({jobs:queueJobs}).count,7);
+assert.equal(queueUsage({jobs:queueJobs}).used,5);
+assert.equal(queueUsage({used:2,queue_count:28,capacity:50}).count,28);
+assert.equal(queueUsage({jobs:[]}).count,0);
+console.log('PASS: queue badge counts pending lookups and all active jobs without changing transport capacity.');
+import {compareDiscover,pendingMetadata} from '../frontend/src/discover-order.mjs';
+const releases=[{title:'A pending',listed:4,bundle_ready:false},{title:'Z ready',listed:3,bundle_ready:true},{title:'B ready',listed:2,bundle_ready:true},{title:'C owned',listed:1,bundle_ready:false,local:{}},{title:'D single',listed:5}];
+for(const sort of ['newest','oldest','title']){
+ const ordered=[...releases].sort((a,b)=>compareDiscover(a,b,sort));
+ assert.equal(ordered.at(-1).title,'A pending');
+ assert.equal(ordered.slice(0,4).some(pendingMetadata),false);
+}
+console.log('PASS: metadata-pending items are ordered after actionable releases under every sort.');

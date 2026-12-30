@@ -39,9 +39,8 @@ def create_session(handler):
         SESSIONS[hashlib.sha256(tok.encode()).hexdigest()]=now+TTL
     handler.setup_cookie='comicore_session='+tok+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+str(TTL)
 def status(handler):
-    if not ENABLED:return {'enabled':False,'complete':True,'authenticated':True}
-    d=read();a=authenticated(handler)
-    return {'enabled':True,'complete':bool(d.get('complete')),'password_configured':bool(d.get('password_hash')),'authenticated':a,'cv_configured':bool(comicvine.KEY.is_file()) if a else False,'cv_connection':comicvine.connection_status() if a else 'not-configured'}
+    d=read() if ENABLED else {};a=authenticated(handler)
+    return {'enabled':ENABLED,'complete':bool(d.get('complete')) if ENABLED else True,'password_configured':bool(d.get('password_hash')) if ENABLED else False,'authenticated':a,'cv_configured':bool(comicvine.KEY.is_file()) if a else False,'cv_connection':comicvine.connection_status() if a else 'not-configured','cv_discovery_configured':bool(comicvine.BACKUP_KEY.is_file()) if a else False,'cv_discovery_connection':comicvine.connection_status('discovery') if a else 'not-configured'}
 def action(handler,path,d):
     if path=='/api/setup/login':
         with LOCK:
@@ -68,14 +67,20 @@ def action(handler,path,d):
             salt=secrets.token_hex(16);p.update(salt=salt,password_hash=password_hash(pw,salt));save(p);SESSIONS.clear();create_session(handler)
         return handler.j(status(handler)|{'authenticated':True})
     if path=='/api/setup/key':
-        key=d.get('key','')
+        if not ENABLED:return handler.j({'error':'Enable authentication before changing API keys.'},403)
+        key=d.get('key','');scope=d.get('scope','primary')
+        if scope not in ('primary','discovery'):return handler.j({'error':'Invalid API key role.'},422)
+        path_key=comicvine.BACKUP_KEY if scope=='discovery' else comicvine.KEY
         if not isinstance(key,str) or not re.fullmatch('[A-Za-z0-9]{24,100}',key.strip()):return handler.j({'error':'Enter a valid Comic Vine API key.'},422)
         with LOCK:
             fd,name=tempfile.mkstemp(dir=DATA,prefix='.cv-key-')
             with os.fdopen(fd,'w') as f:f.write(key.strip());f.flush();os.fsync(f.fileno())
-            os.replace(name,comicvine.KEY)
+            os.replace(name,path_key)
         try:
-            comicvine.request('volumes',{'limit':1,'field_list':'id'})
+            @comicvine.discovery_request
+            def test_discovery():return comicvine.request('volumes',{'limit':1,'field_list':'id'})
+            if scope=='discovery':test_discovery()
+            else:comicvine.request('volumes',{'limit':1,'field_list':'id'})
             return handler.j({'configured':True,'connected':True})
         except comicvine.Temporary:
             return handler.j({'configured':True,'connected':False,'message':'Key saved. Comic Vine did not confirm the connection. You can retry later.'})

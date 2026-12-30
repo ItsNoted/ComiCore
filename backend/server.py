@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from PIL import Image, ImageOps, UnidentifiedImageError
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
-import shutil,itertools,queue
+import shutil,itertools,queue,contextvars
 import comicvine
 import setup_auth
 import downloads
@@ -311,6 +311,29 @@ def bundle_plan(item):
             # A same-title unnumbered collected edition is not a candidate
             # for a numbered pack and must not suppress the full catalog run.
             initial=[v for v in candidates(names) if (data:=catalog(v)) and set(data[0]) & wanted]
+            # Explicit numbered volumes can have a listing that starts before
+            # the actual publication year. Require the complete numbered run,
+            # exact base title, matching volume printed in every GCD issue,
+            # compatible publisher, and a unique start year within its span.
+            # Do not broaden ordinary, partial or ambiguous bundle matches.
+            volume=re.search(r'(?i)\s+v(?:ol(?:ume)?\.?)?\s*0*(\d+)\s*$',spec['title'])
+            if volume and whole and spec['end_year']>year:
+                q='SELECT * FROM series WHERE normalized=? AND year BETWEEN ? AND ? AND year_uncertain=0 AND current=0 AND issue_count=?'
+                args=[comicvine.norm(title),year,spec['end_year'],len(wanted)]
+                if pub:q+=' AND publisher_key=?';args.append(gcd_local.publisher(pub))
+                confirmed=[]
+                for v in c.execute(q,args).fetchall():
+                    members=c.execute('SELECT number,volume FROM issue WHERE series_id=?',(v['id'],)).fetchall()
+                    nums={gcd_local.issue_numbers(r['number'])[0] for r in members}
+                    if len(members)!=len(wanted) or nums!=wanted:continue
+                    if not all(re.fullmatch(r'0*'+re.escape(str(int(volume[1]))),str(r['volume'] or '').strip()) for r in members):continue
+                    verified=catalog(v)
+                    if not verified or not all(verified[1].get(n) and year<=int(verified[1][n])<=spec['end_year'] for n in wanted):continue
+                    confirmed.append(v)
+                if len(confirmed)==1:
+                    initial=confirmed
+                    spec={**spec,'verified_printed_volume':str(int(volume[1]))}
+                elif len(confirmed)>1:return None
             strict=bool(initial)
             if not initial and whole:
                 parts=re.split(r'\s*[:–—]\s*|\s+-\s+',title,maxsplit=1)
@@ -342,12 +365,13 @@ def bundle_plan(item):
                     # A single year on a whole-run pack denotes the start
                     # year; actual catalog years can span the verified run.
                     end=max([spec['end_year']]+[int(y) for n in wanted for y in dates[n]]) if complete and spec['year']==spec['end_year'] else spec['end_year']
-                    if not any(dates[n] for n in wanted):continue
+                    exact_partial=bool(pub and strict and len(initial)==1 and comicvine.norm(v['name'])==comicvine.norm(title) and gcd_local.publisher(v['publisher'])==gcd_local.publisher(pub) and int(v['year'])==year)
+                    if not any(dates[n] for n in wanted) and not exact_partial:continue
                     if any(dates[n] and not any(year<=int(y)<=end for y in dates[n]) for n in wanted):continue
                     if not strict and not complete:continue
-                    # Missing issue dates are allowed only inside an exact full
-                    # run, with explicit member year inside the verified span.
-                    if any(not dates[n] for n in wanted) and not complete:continue
+                    # Exact publisher/title/year/number permits source-backed missing dates,
+                    # but never invents them; the verified source fallback still gates filing.
+                    if any(not dates[n] for n in wanted) and not complete and not exact_partial:continue
                     possible.append(([(v,dates,actuals,wanted)],end))
                     continue
                 # Exact title, complete numbered closed volumes, consecutive
@@ -394,12 +418,27 @@ def bundle_plan(item):
         return bundle_owned_plan(*fallback) if fallback else None
     return bundle_owned_plan(spec,segments,issues)
 
+# Scoped to a single feed calculation. Other requests (including filing)
+# always query the current library directly, and concurrent feeds cannot
+# share or leak one another's ownership snapshot.
+DISCOVER_FOLDER_INDEX=contextvars.ContextVar('discover_folder_index',default=None)
+@functools.lru_cache(maxsize=65536)
+def discover_folder_title(series):return comicvine.title_key(comicvine.clean_series(series)[0])
+@functools.lru_cache(maxsize=1024)
+def discover_publisher(pub):return gcd_local.publisher(pub)
+
 def bundle_owned_plan(spec,segments,issues):
     wanted=set(spec['numbers']);owned=set()
     with db() as c:
         for seg in segments:
             v=seg['value']
-            folders=[dict(r) for r in c.execute('SELECT publisher,series,start_year FROM series_stats WHERE start_year=?',(v['start_year'],)) if gcd_local.publisher(r['publisher'])==gcd_local.publisher(v['publisher']) and comicvine.title_key(comicvine.clean_series(r['series'])[0])==comicvine.title_key(v['title'])]
+            folder_index=DISCOVER_FOLDER_INDEX.get()
+            if folder_index is not None:
+                try:start_year=int(v['start_year'])
+                except (TypeError,ValueError):start_year=v['start_year']
+                folders=folder_index.get((start_year,discover_publisher(v['publisher']),comicvine.title_key(v['title'])),[])
+            else:
+                folders=[dict(r) for r in c.execute('SELECT publisher,series,start_year FROM series_stats WHERE start_year=?',(v['start_year'],)) if discover_publisher(r['publisher'])==discover_publisher(v['publisher']) and discover_folder_title(r['series'])==comicvine.title_key(v['title'])]
             if len(folders)>1:return None
             seg['folder']=folders[0] if folders else None
             if folders:
@@ -499,7 +538,12 @@ def source_bundle_fallback(item,catalog=None,states=None,records=None):
                     if ident and ident[3]==n:owned.add(n);break
         return {'spec':run,'value':value,'folder':folder,'segments':[],'source_record':True,'owned':len(owned),'missing':len(nums-owned),'total':len(nums)}
     state=states.get(page,{}).get('state')
-    if state not in ('unavailable','incomplete') or source_releases.bundle_status().get(page)!='matched':return None
+    if source_releases.bundle_status().get(page)!='matched':return None
+    # A unique existing GCD series with the exact requested numbers can use
+    # source-backed dates as soon as the source is verified, without waiting for CV.
+    if catalog and catalog.get('value',{}).get('gcd_id') and len(catalog.get('segments',[]))==1:
+        return {**catalog,'spec':{**catalog['spec'],'source_verified':True,'source_page':page,'source_only':False}}
+    if state not in ('unavailable','incomplete'):return None
     spec=source_releases.bundle_range(item)
     if not spec:return None
     if catalog:return {**catalog,'spec':{**catalog['spec'],'source_verified':True,'source_page':page,'source_only':False}}
@@ -550,11 +594,13 @@ def bundle_download_ready(plan):
 
 def bundle_metadata_step():
     now=int(time.time());states=source_releases.bundle_catalog_states();registered=source_releases.registrations();records=source_releases.source_bundle_records()
+    # Don't keep rewriting every pending row while the entire provider budget is full.
+    if comicvine.KEY.is_file() and not cv_available(comicvine.BACKGROUND_LIMIT):return False
     for item in sorted(source_releases.recent_bundle_items(),key=lambda i:(i['page'] in registered, bool(states.get(i['page'])), states.get(i['page'],{}).get('next_at',0))):
         if downloads.bundle_is_blocked(item['page']):continue
         state=states.get(item['page'],{})
-        if state.get('next_at',0)>now:continue
-        pub=bundle_publisher_hint(item);plan=bundle_plan({**item,'publisher':pub})
+        if state.get('next_at',0)>now and state.get('state')!='ready':continue
+        pub=source_bundle_publisher(item) or bundle_publisher_hint(item);plan=bundle_plan({**item,'publisher':pub})
         if bundle_metadata_ready(plan) or plan and plan['missing']==0 or bundle_download_ready(source_bundle_fallback(item,plan,states,records)):continue
         spec=source_releases.bundle_range(item)
         if not spec:continue
@@ -633,7 +679,33 @@ def source_downloads_enabled():
     # Explicitly selected releases work in either worker mode; seed-only previews stay locked.
     return not (DATA/'discover-seed.json').is_file() or os.environ.get('COMICS_MANUAL_ONLY',os.environ.get('COMICS_TEST_MANUAL_ONLY'))=='1'
 
+def release_year_title_key(title,year):
+    # Only relocate a single explicit matching release-year token; never
+    # remove other years or accept a different title/annual edition.
+    pattern=r'(?<!\w)'+re.escape(str(year))+r'(?!\w)'
+    if len(re.findall(pattern,str(title)))!=1:return None
+    return comicvine.title_key(re.sub(pattern,'',str(title)))
+
+def known_first_issue_variant(item,known):
+    if comicvine.number(item.get('number'))!='1' or not item.get('publisher'):return None
+    key=release_year_title_key(item['title'],item['year'])
+    if not key:return None
+    variants=[]
+    for v in known:
+        if comicvine.publisher(v.get('publisher'))!=comicvine.publisher(item['publisher']):continue
+        if release_year_title_key(v.get('title',''),item['year'])!=key:continue
+        if str(v.get('start_year'))!=str(item['year']):continue
+        # A current confirmed first-issue date must agree with this listing's year.
+        if str(v.get('release') or '')[:4]!=str(item['year']):continue
+        variants.append(v)
+    return variants[0] if len(variants)==1 else None
+
 def source_feed(raw=None):
+    token=DISCOVER_FOLDER_INDEX.set(None)
+    try:return _source_feed(raw)
+    finally:DISCOVER_FOLDER_INDEX.reset(token)
+
+def _source_feed(raw=None):
     if raw is None:
         raw=source_releases.read()
         # Empty query: actual verified recent small packs, not just latest news RSS.
@@ -652,16 +724,23 @@ def source_feed(raw=None):
     names={comicvine.publisher(x['publisher']):x['publisher'] for x in local+known}
     standard={'ignitionpress':'Ignition Press','marvel':'Marvel','dccomics':'DC Comics','image':'Image Comics','darkhorsecomics':'Dark Horse Comics','dynamiteentertainment':'Dynamite Entertainment','boomstudios':'BOOM! Studios','idwpublishing':'IDW Publishing','archiecomics':'Archie Comics','titancomics':'Titan Comics','valiantentertainment':'Valiant Entertainment','onipress':'Oni Press','madcavestudios':'Mad Cave Studios','rebellion':'Rebellion','fantagraphics':'Fantagraphics','vaultcomics':'Vault Comics'}
     alias={'dynamite':'dynamiteentertainment','idw':'idwpublishing','madcave':'madcavestudios','archie':'archiecomics','boom':'boomstudios','fantagraphicsbooks':'fantagraphics','titan':'titancomics','ignitionpress':'ignitionpress'}
+    @functools.lru_cache(maxsize=1024)
     def key_pub(x):
         k=comicvine.publisher(x)
         return alias.get(k,k)
     index={}
     for x in local:
-        title,_=comicvine.clean_series(x['series']);index.setdefault((key_pub(x['publisher']),comicvine.title_key(title)),[]).append(x)
+        index.setdefault((key_pub(x['publisher']),discover_folder_title(x['series'])),[]).append(x)
     cvindex={}
     for x in known:cvindex.setdefault((key_pub(x['publisher']),comicvine.title_key(x['title'])),[]).append(x)
     registrations=source_releases.registrations();metadata=source_releases.metadata()
     local_exact={(i['publisher'],i['series']):i for i in local}
+    if raw.get('extras'):
+        folder_index={}
+        for i in local:
+            k=(i['start_year'],discover_publisher(i['publisher']),discover_folder_title(i['series']))
+            folder_index.setdefault(k,[]).append({k:i[k] for k in ('publisher','series','start_year')})
+        DISCOVER_FOLDER_INDEX.set(folder_index)
     items=[]
     for r in raw['items']:
         if r['page'].startswith(getcomics.ORIGIN+'/marvel/'):pub='marvel'
@@ -669,6 +748,9 @@ def source_feed(raw=None):
         else:
             tags={key_pub(t) for t in r['tags']} & (set(names)|set(new_series.ENGLISH)|set(standard))
             pub=next(iter(tags)) if len(tags)==1 else ''
+            if not tags:
+                confirmed=gcd_local.verified_release_publisher(r['title'],r['year'])
+                if confirmed:pub=key_pub(confirmed)
         normalized=comicvine.title_key(r['title'])
         if normalized=='isawspawnatwistedchristmastale' and r['year']==2026 and pub=='image':normalized='isawspawn'
         candidates=[i for i in index.get((pub,normalized),[]) if i['start_year'] and int(i['start_year'])<=r['year']+1] if pub else []
@@ -692,7 +774,7 @@ def source_feed(raw=None):
             if len(exact)==1:matched=exact[0]
         if not matched and v and v['id'] in tracked:
             t=tracked[v['id']];matched={'publisher':t['publisher'],'series':t['series'],'file_count':0}
-        item={**r,'publisher':names.get(pub) or (v['publisher'] if v else gcd['publisher'] if gcd else None),'local':None,'candidate':None,'gcd_metadata':gcd,'source_check':checks.get(r['page'])}
+        item={**r,'publisher':names.get(pub) or (v['publisher'] if v else gcd['publisher'] if gcd else None) or standard.get(pub),'local':None,'candidate':None,'gcd_metadata':gcd,'source_check':checks.get(r['page'])}
         registered=registrations.get(r['page'])
         if registered:matched=local_exact.get(tuple(registered)) or matched
         saved=(metadata.get(r['page']) or {}).get('value')
@@ -870,6 +952,13 @@ def resolve_release_volume(item):
     if not comicvine.LOCK.acquire(timeout=18):raise comicvine.Temporary('Metadata provider busy')
     try:
         volumes=comicvine.volume_search(title,publisher)
+        # Some release labels repeat the release year in the series title.
+        # Only try the shorter exact title after a miss; still verify issue/year/publisher.
+        base_title=re.sub(r'\s+(?:\('+str(year)+r'\)|'+str(year)+r')\s*$','',title).strip()
+        if not volumes and base_title and base_title!=title:
+            volumes=comicvine.volume_search(base_title,publisher)
+        if not volumes and re.match(r'(?i)^the\s+',title):
+            volumes=comicvine.volume_search(re.sub(r'(?i)^the\s+','',title),publisher)
         candidates=[]
         for v in volumes:
             pub=(v.get('publisher') or {}).get('name')
@@ -883,11 +972,31 @@ def resolve_release_volume(item):
         if not candidates:raise ValueError('No matching series metadata found. Try again when metadata is available.')
         matches=[]
         for v in candidates:
+            def matching_issues(issues):
+                def correct_year(i):
+                    # Newly listed annuals can carry next year's cover date.
+                    # Do not match last year's annual to this year's explicit
+                    # release label merely because the cover year agrees.
+                    if number=='1' and release_year_title_key(title,year) and '0day' in {comicvine.norm(t) for t in item.get('tags',[])} and item.get('listed'):
+                        store=gcd_local.valid_date(i.get('store_date'))
+                        if store:
+                            try:
+                                sold=time.mktime(time.strptime(store,'%Y-%m-%d'))
+                                if abs(item['listed']-sold)>120*86400:return False
+                            except ValueError:pass
+                    return any(str(i.get(k) or '')[:4]==str(year) for k in ('store_date','cover_date'))
+                return [i for i in issues if (i.get('volume') or {}).get('id')==v['id'] and comicvine.number(i.get('issue_number'))==number and correct_year(i)]
             issues=comicvine.cache_get('series-issues',str(v['id']))
-            if issues is None:
-                result=comicvine.request('issues',{'filter':f"volume:{v['id']},issue_number:{number}",'field_list':'id,name,issue_number,cover_date,store_date,volume,site_detail_url','limit':100},publisher_name=(v['publisher'] or {}).get('name'))
-                issues=result.get('results',[])
-            exact=[i for i in issues if (i.get('volume') or {}).get('id')==v['id'] and comicvine.number(i.get('issue_number'))==number and any(str(i.get(k) or '')[:4]==str(year) for k in ('store_date','cover_date'))]
+            exact=matching_issues(issues or [])
+            # A cached catalog may predate a new issue. Query only its number.
+            if not exact:
+                lookup_key=f"{v['id']}:{number}:{year}"
+                found=comicvine.cache_get('discover-exact-issue-v1',lookup_key)
+                if found is None:
+                    result=comicvine.request('issues',{'filter':f"volume:{v['id']},issue_number:{number}",'field_list':'id,name,issue_number,cover_date,store_date,volume,site_detail_url','limit':100},publisher_name=(v['publisher'] or {}).get('name'))
+                    found=matching_issues(result.get('results',[]))
+                    comicvine.cache_put('discover-exact-issue-v1',lookup_key,found,86400 if found else 3600)
+                exact=matching_issues(found)
             if exact:matches.append(v)
         if len(matches)!=1:raise ValueError('No unique publisher, series and issue-year match found.' if not matches else 'More than one series matches this release; no folder was created.')
         v=matches[0]
@@ -904,7 +1013,10 @@ def source_metadata_loop():
             saved=source_releases.metadata()
             items=[i for i in source_feed()['items'] if not i['local'] and not i['candidate'] and i['page'] not in saved]
             if not items:time.sleep(30);continue
-            # Unknown totals first; then refine dated local estimates.
+            # Save remaining allowance for unknown releases rather than known GCD estimates.
+            if used>=comicvine.HISTORICAL_LIMIT:
+                items=[i for i in items if not i.get('series_count')]
+                if not items:time.sleep(30);continue
             items.sort(key=lambda i:(bool(i.get('series_count')),i['listed']*-1))
             item=items[0]
             try:
@@ -927,10 +1039,18 @@ def register_local_release(item):
     v=dict(id=vid,gcd_id=gid,title=match['title'],publisher=match['publisher'],start_year=int(match['start_year']),release='',cover='',count=match['count'],volume=None,release_issue={k:item[k] for k in ('number','year','listed','page')})
     return register_new_series(vid,verified=v)
 
+@comicvine.discovery_request
 def match_and_add_release(page):
     item=discover_entry(page)
     if not item:raise ValueError('Listing is no longer in the release feed.')
-    if item['local']:return dict(publisher=item['local']['publisher'],series=item['local']['series'],added=True)
+    if item['local']:
+        local=item['local']
+        source_releases.register(page,local['publisher'],local['series'])
+        return dict(publisher=local['publisher'],series=local['series'],added=True)
+    variant=known_first_issue_variant(item,new_series.feed())
+    if variant:
+        result=register_new_series(variant['id'],verified=variant)
+        source_releases.register(page,result['publisher'],result['series']);return result
     if item['candidate'] and item['number']=='1':
         result=register_new_series(item['candidate']['id']);source_releases.register(page,result['publisher'],result['series']);return result
     v=(source_releases.metadata().get(page) or {}).get('value')
@@ -941,8 +1061,36 @@ def match_and_add_release(page):
         try:
             v=resolve_release_volume(item)
             source_releases.save_metadata(page,'matched',v)
-        except (comicvine.Temporary,OSError,sqlite3.Error,ValueError):
-            if os.environ.get('COMICS_MANUAL_ONLY',os.environ.get('COMICS_TEST_MANUAL_ONLY'))!='1':raise ValueError('Comic Vine is temporarily unavailable; no unique local GCD match for this release.')
+        except (comicvine.Temporary,OSError,sqlite3.Error,ValueError) as exc:
+            if os.environ.get('COMICS_MANUAL_ONLY',os.environ.get('COMICS_TEST_MANUAL_ONLY'))!='1':
+                if isinstance(exc,ValueError):
+                    message=str(exc)
+                    logging.info('Discover metadata match declined: %s #%s: %s',item['title'],item['number'],message)
+                    # When a brand-new, clearly titled first issue has no
+                    # catalog entry yet, keep its actual listing as partial
+                    # metadata. Never invent a CV volume ID or merge with an
+                    # ambiguous existing series. Reconcile in the normal queue.
+                    if message.startswith('No matching series metadata found') and comicvine.number(item['number'])=='1' and item.get('publisher'):
+                        with db() as c:
+                            same=[r for r in c.execute('SELECT publisher,series FROM series_stats') if comicvine.publisher(r['publisher'])==comicvine.publisher(item['publisher']) and comicvine.title_key(comicvine.clean_series(r['series'])[0])==comicvine.title_key(item['title'])]
+                        if not same:
+                            target=selected_release_target(item)
+                            enqueue_page_lookup(target['publisher'],target['series'],priority=2)
+                            return {'publisher':target['publisher'],'series':target['series'],'added':True,'source_only':True}
+                    raise
+                if isinstance(exc,comicvine.Temporary):
+                    reason=str(exc)
+                    if reason=='Comic Vine lookup budget reached':
+                        minutes=max(1,int((cv_retry_at(comicvine.HOUR_LIMIT)-time.time()+59)//60))
+                        message=f'Comic Vine lookup limit reached. Retry in about {minutes} minutes.'
+                    elif reason=='Metadata provider busy':
+                        message='Comic Vine metadata lookup is busy. Try again shortly.'
+                    elif reason in ('Comic Vine key missing','Comic Vine key invalid'):
+                        message=reason+'. Check API settings.'
+                    else:message='Comic Vine metadata temporarily unavailable. Try again later.'
+                else:message='Local metadata lookup failed. Try again later.'
+                logging.info('Discover metadata match deferred: %s #%s: %s',item['title'],item['number'],message)
+                raise ValueError(message) from None
             # Preserve the verified source title and publisher; no invented volume ID or start date.
             target=selected_release_target(item)
             return {'publisher':target['publisher'],'series':target['series'],'added':True,'source_only':True}
@@ -956,6 +1104,7 @@ def match_and_add_release(page):
     source_releases.register(page,result['publisher'],result['series'])
     return result
 
+@comicvine.discovery_request
 def discover_issue_details(page):
     item=discover_entry(page)
     if not item:raise ValueError('Issue no longer in Discover.')
@@ -1223,7 +1372,11 @@ def merge_registered_issue_gaps(pub,series,rows,result):
     for page,folder in source_releases.registrations().items():
         if tuple(folder)!=(pub,series):continue
         item=source_releases.lookup_item(page)
-        if not item or comicvine.title_key(comicvine.clean_series(series)[0])!=comicvine.title_key(comicvine.clean_series(item['title'])[0]) or int(item['year'])<int(result.get('year') or 0):continue
+        if not item or int(item['year'])<int(result.get('year') or 0):continue
+        if comicvine.title_key(comicvine.clean_series(series)[0])!=comicvine.title_key(comicvine.clean_series(item['title'])[0]):
+            # Only a uniquely verified GCD continuation may bridge spellings.
+            alias=gcd_local.release_count({**item,'publisher':pub})
+            if not alias or str(alias['start_year'])!=str(result.get('year')) or comicvine.title_key(alias['title'])!=comicvine.title_key(comicvine.clean_series(series)[0]):continue
         n=comicvine.number(item['number'])
         if not n or n in existing or n in extra:continue
         extra.add(n)
@@ -1334,7 +1487,7 @@ def save_coverage(pub,series,result,rows=None):
                 if old and old[0] in ('complete','missing') and old[1]!=gcd_local.SOURCE:return
             tag='missing' if result['missing'] else 'complete'
             if result.get('unknown_local') or not result.get('catalog_total') or (result.get('unknown_catalog') and not result.get('missing')):tag='unchecked'
-            checked_at=max(0,result.get('expires',now+86400)-86400)
+            checked_at=min(now,max(0,result.get('expires',now+86400)-86400))
             # Older volumes change rarely; current runs are rechecked more often.
             year=max([r.get('year') or 0 for r in rows],default=0)
             ttl=7*86400 if year>=time.gmtime().tm_year-2 else 90*86400
@@ -1432,7 +1585,7 @@ def scan_loop():
             with sqlite3.connect(COVERAGE_DB,timeout=3) as c:priority_due=c.execute('SELECT 1 FROM page_lookup_queue WHERE priority>0 AND next_at<=? LIMIT 1',(int(time.time()),)).fetchone()
             if priority_due:
                 SCAN_STATE.update(state='waiting',current=None,next_at=int(time.time())+15);time.sleep(15);continue
-            if calls>=SCAN_BACKGROUND_LIMIT or comicvine.cache_get('provider','pause'):
+            if calls>=comicvine.HISTORICAL_LIMIT or comicvine.cache_get('provider','pause'):
                 SCAN_STATE.update(state='rate_limit',current=None,next_at=int(time.time())+60);time.sleep(60);continue
             with db() as c:
                 c.execute('ATTACH DATABASE ? AS cov',('file:'+str(COVERAGE_DB)+'?mode=ro',))
@@ -2032,7 +2185,7 @@ def file_collection(src,target):
         raise
     finally:INDEX_LOCK.release()
 
-BUNDLE_FILING_REV=30
+BUNDLE_FILING_REV=32
 def verified_archive_identity(path,meta,name,preferred):
     # A locally reviewed printed indicia is independent evidence. An exact
     # hash binds a review to the original archive bytes; never infer solely
@@ -2704,6 +2857,20 @@ def download_status(pub=None,series=None):
         jobs.append({'id':'batch:'+hashlib.sha256(json.dumps(target).encode()).hexdigest()[:32],'filename':target['series']+' #'+target['number'],'target':target,'status':state,'origin':item['origin'],'received':0,'total':None,'created':item['requested'],'finished':None,'error':item['message'],'waiting_reason':waiting_reason if state=='lookup_queued' else None,'filed':False})
     return sorted(jobs,key=lambda j:j['created'],reverse=True)
 
+def discover_transfer_status(page=None):
+    latest={}
+    for j in download_status():
+        t=j.get('target') or {};release=t.get('release_page')
+        if not release or (page and page!=release) or release in latest:continue
+        target={k:t[k] for k in ('release_page','kind','publisher','series','number','year') if k in t}
+        run=t.get('bundle_run')
+        if isinstance(run,dict):target['bundle_run']={k:run[k] for k in ('publisher','series','numbers') if k in run}
+        row={k:j[k] for k in ('id','status','received','total','filed','error','created','filename','collection_id') if k in j}
+        row['target']=target
+        if isinstance(j.get('bundle_result'),dict):row['bundle_result']={'counts':j['bundle_result'].get('counts') or {}}
+        latest[release]=row
+    return {'jobs':list(latest.values()),'dismissed_bundle_pages':dismissed_bundle_pages(),'bundle_blocklist':downloads.blocked_bundle_pages()}
+
 def large_scan_loop():
     while True:
         try:worked=comicvine.large_scan_step(gcd_provider.pending_ids())
@@ -2808,20 +2975,24 @@ def page_lookup_loop():
                                 c.execute('DELETE FROM page_lookup_queue WHERE publisher=? AND series=?',key)
                                 c.execute('INSERT OR REPLACE INTO page_lookup_retry VALUES (?,?,?)',(*key,now+86400))
                             continue
-                cv_ok=cv_available(comicvine.HOUR_LIMIT if item['priority'] else SCAN_BACKGROUND_LIMIT)
+                # Only explicit Refresh Comic Vine (priority 3) uses the manual reserve.
+                # Automatically queued adds and page visits must leave Discover headroom.
+                user_requested=item['priority']>=3
+                cv_limit=comicvine.HOUR_LIMIT if user_requested else comicvine.AUTO_LIBRARY_LIMIT
+                cv_ok=cv_available(cv_limit)
                 gcd_ok=bool(v) and gcd_provider.available()
                 if not cv_ok and not gcd_ok:
                     # A blocked provider is deferred, not a forever-running check.
                     with sqlite3.connect(COVERAGE_DB,timeout=3) as c:
-                        c.execute('UPDATE page_lookup_queue SET next_at=? WHERE publisher=? AND series=?',(max(now+15,cv_retry_at(comicvine.HOUR_LIMIT if item['priority'] else SCAN_BACKGROUND_LIMIT)),*key))
+                        c.execute('UPDATE page_lookup_queue SET next_at=? WHERE publisher=? AND series=?',(max(now+15,cv_retry_at(cv_limit)),*key))
                     continue
                 result={};PAGE_LOOKUP_ACTIVE=key
                 try:
                     with db() as c:rows=[dict(r) for r in c.execute('SELECT id,publisher,series,title,year,format FROM comics WHERE publisher=? AND series=? LIMIT 10001',key)]
                     if len(rows)>10000:result={'state':'too_large'}
                     elif cv_ok:
-                        with comicvine.background_requests(not item['priority']):
-                            result=series_gap_result(pub,series,rows,prefer_live=True)
+                        with comicvine.background_requests(not user_requested):
+                            result=series_gap_result(pub,series,rows,prefer_live=user_requested)
                     elif v:
                         result=gcd_provider.gaps(v,rows) or {'state':'temporary'}
                         if rows:save_coverage(pub,series,result,rows)
@@ -2829,7 +3000,7 @@ def page_lookup_loop():
                 finally:PAGE_LOOKUP_ACTIVE=None
                 state=result.get('state')
                 with sqlite3.connect(COVERAGE_DB,timeout=3) as c:
-                    if item['priority'] and not cv_ok and state=='matched':
+                    if user_requested and not cv_ok and state=='matched':
                         # Local/GCD metadata is useful now, but don't silently discard a
                         # user's queued Comic Vine refresh while its allowance is full.
                         c.execute('UPDATE page_lookup_queue SET next_at=? WHERE publisher=? AND series=?',(max(now+15,cv_retry_at(comicvine.HOUR_LIMIT)),*key))
@@ -3141,8 +3312,12 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 asset=discover_cv_covers.DIR/(m[1]+'.webp')
                 return self.send_data(200,asset.read_bytes(),'image/webp','private, max-age=86400')
+            if path=='/api/source-releases/transfers':return self.j(discover_transfer_status(get('page')[:500] or None))
             if path=='/api/source-releases/details':return self.j(discover_issue_details(get('page')))
-            if path=='/api/downloads/queue':return self.j(downloads.queue_usage())
+            if path=='/api/downloads/queue':
+                usage=downloads.queue_usage()
+                usage['queue_count']=sum(j['status'] in ('lookup_queued','finding','queued','downloading','filing','paused','pausing') for j in download_status())
+                return self.j(usage)
             if path=='/api/downloads':
                 pub,series=get('publisher')[:300],get('series')[:400]
                 return self.j({'jobs':download_status(pub,series),'checks':new_series.source_checks(pub,series),'nzb_checks':nzb_auto.checks(pub,series),'nzb_scan':nzb_auto.scan_info(pub,series)} if pub and series else {'jobs':download_status(),'history_cleared_at':history_visibility()['cleared_at'],'failed_history_cleared_at':history_visibility()['failed_cleared_at'],'hidden_unfiled_ids':history_visibility()['hidden_unfiled_ids'],'dismissed_bundle_pages':dismissed_bundle_pages(),'bundle_blocklist':downloads.blocked_bundle_pages()})

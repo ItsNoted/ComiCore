@@ -1,6 +1,7 @@
 """Comic Vine lookup for private, on-demand issue metadata. Never uploads files."""
 import json, os, pathlib, re, sqlite3, threading, time, unicodedata, datetime
 from contextlib import contextmanager
+from functools import wraps
 import urllib.request, urllib.parse, urllib.error
 from html.parser import HTMLParser
 
@@ -15,6 +16,10 @@ ORIGIN='https://comicvine.gamespot.com/api/'
 HOUR_LIMIT=180
 # Reserve one third of the shared allowance for explicitly requested metadata.
 BACKGROUND_LIMIT=120
+# Historical sweeps leave headroom for new Discover entries.
+HISTORICAL_LIMIT=36
+AUTO_LIBRARY_LIMIT=72
+HISTORICAL_WORKERS={"comicvine-coverage","large-series-metadata"}
 REQUEST_CONTEXT=threading.local()
 @contextmanager
 def background_requests(enabled=True):
@@ -27,7 +32,11 @@ def run_background(fn,*args):
     with background_requests():return fn(*args)
 
 def request_limit():
-    return BACKGROUND_LIMIT if getattr(REQUEST_CONTEXT,'background',False) else HOUR_LIMIT
+    if not getattr(REQUEST_CONTEXT,'background',False):return HOUR_LIMIT
+    worker=threading.current_thread().name
+    if worker in HISTORICAL_WORKERS:return HISTORICAL_LIMIT
+    if worker=='series-page-metadata':return AUTO_LIBRARY_LIMIT
+    return BACKGROUND_LIMIT
 MIN_REQUEST_INTERVAL=2.5
 PACE_LOCK=threading.Lock()
 LAST_REQUEST_START=0.0
@@ -44,6 +53,8 @@ def connection():
     c.execute('CREATE TABLE IF NOT EXISTS calls (at INTEGER NOT NULL)')
     c.execute('CREATE INDEX IF NOT EXISTS calls_at ON calls(at)')
     c.execute('CREATE TABLE IF NOT EXISTS call_routes (at INTEGER NOT NULL,scope TEXT NOT NULL)')
+    c.execute('CREATE TABLE IF NOT EXISTS call_work (at INTEGER NOT NULL,worker TEXT NOT NULL,endpoint TEXT NOT NULL)')
+    c.execute('CREATE INDEX IF NOT EXISTS call_work_at ON call_work(at)')
     c.execute('CREATE TABLE IF NOT EXISTS large_scan_scope (vid INTEGER PRIMARY KEY,publisher TEXT NOT NULL)')
     c.execute("CREATE TABLE IF NOT EXISTS large_scan (vid INTEGER PRIMARY KEY,total INTEGER NOT NULL,items TEXT NOT NULL,state TEXT NOT NULL,updated INTEGER NOT NULL,retry_at INTEGER NOT NULL)")
     c.commit()
@@ -56,14 +67,27 @@ def cache_put(kind,key,value,duration):
     with connection() as c:
         c.execute('INSERT OR REPLACE INTO cached VALUES (?,?,?,?)',(kind,key,json.dumps(value,ensure_ascii=False),int(time.time())+duration))
         c.execute('DELETE FROM cached WHERE expires<?',(int(time.time())-86400,))
+DISCOVERY_WORKERS={'new-series-discovery','release-series-counts','bundle-catalog-preflight','discover-cv-covers'}
+def discovery_request(fn):
+    @wraps(fn)
+    def wrapped(*args,**kwargs):
+        previous=getattr(REQUEST_CONTEXT,'discovery',False)
+        REQUEST_CONTEXT.discovery=True
+        try:return fn(*args,**kwargs)
+        finally:REQUEST_CONTEXT.discovery=previous
+    return wrapped
+
+def request_key():
+    discover=getattr(REQUEST_CONTEXT,'discovery',False) or threading.current_thread().name in DISCOVERY_WORKERS
+    if discover and BACKUP_KEY.is_file() and os.environ.get('COMICS_TEST_MANUAL_ONLY')!='1':return BACKUP_KEY,'discovery'
+    return KEY,'primary'
+
 def request(endpoint,params,publisher_name=None):
     if endpoint not in ('search','issues','volumes') and not re.fullmatch(r'issue/4000-\d+',endpoint):
         raise ValueError('Unsupported provider route')
-    # Explicit publisher partition, never rotate keys on errors or throttling.
-    scoped=publisher(publisher_name)=='marvel' and os.environ.get('COMICS_TEST_MANUAL_ONLY')!='1'
-    path=BACKUP_KEY if scoped else KEY
-    scope='marvel' if scoped else 'primary'
-    if not path.is_file():raise Temporary('Comic Vine key missing for this publisher')
+    # Optional fixed workload routing, never rotate on errors or throttling.
+    path,scope=request_key()
+    if not path.is_file():raise Temporary('Comic Vine key missing')
     key=path.read_text().strip()
     if not re.fullmatch(r'[A-Za-z0-9]{24,100}',key):raise Temporary('Comic Vine key invalid')
     key_stamp=path.stat().st_mtime_ns
@@ -78,11 +102,14 @@ def request(endpoint,params,publisher_name=None):
         c.execute('BEGIN IMMEDIATE')
         c.execute('DELETE FROM calls WHERE at<?',(now-3600,))
         c.execute('DELETE FROM call_routes WHERE at<?',(now-86400,))
+        c.execute('DELETE FROM call_work WHERE at<?',(now-86400,))
         if c.execute('SELECT count(*) FROM calls').fetchone()[0]>=request_limit():
             raise Temporary('Comic Vine lookup budget reached')
         if cache_get('provider','pause') or cache_get('provider','auth-'+scope):raise Temporary('Comic Vine temporarily unavailable')
         c.execute('INSERT INTO calls VALUES (?)',(now,))
         c.execute('INSERT INTO call_routes VALUES (?,?)',(now,scope))
+        worker=threading.current_thread().name if getattr(REQUEST_CONTEXT,'background',False) else 'interactive'
+        c.execute('INSERT INTO call_work VALUES (?,?,?)',(now,worker,endpoint.split('/')[0]))
     u=ORIGIN+endpoint+'/?'+urllib.parse.urlencode(dict(params,api_key=key,format='json'))
     try:
         req=urllib.request.Request(u,headers={'User-Agent':'SillyComicViewer/1.0 (personal library metadata)','Accept':'application/json'})
@@ -116,12 +143,14 @@ def request(endpoint,params,publisher_name=None):
     except (urllib.error.URLError,TimeoutError,OSError,ValueError):
         raise Temporary('Comic Vine unavailable') from None
 
-def connection_status():
-    if not KEY.is_file():return 'not-configured'
-    if cache_get('provider','auth-primary'):return 'unavailable'
+def connection_status(scope='primary'):
+    path=BACKUP_KEY if scope=='discovery' else KEY
+    if not path.is_file():return 'not-configured'
+    if cache_get('provider','auth-'+scope):return 'unavailable'
     if cache_get('provider','pause'):return 'temporarily-unavailable'
-    confirmed=cache_get('provider','connected-primary')
-    if isinstance(confirmed,dict) and confirmed.get('key_stamp')==KEY.stat().st_mtime_ns:return 'connected'
+    confirmed=cache_get('provider','connected-'+scope)
+    if scope=='discovery' and not confirmed:confirmed=cache_get('provider','connected-marvel')
+    if isinstance(confirmed,dict) and confirmed.get('key_stamp')==path.stat().st_mtime_ns:return 'connected'
     return 'configured'
 
 def norm(v):
@@ -317,6 +346,19 @@ def resolve_owned_volume(rows,candidates,cached_only=False):
         return survivors[0]
     return None
 
+def historical_catalog_ttl(volume,issues):
+    # Only a complete, dated historical catalog qualifies for longer caching.
+    if not issues or len(issues)!=int(volume.get('count_of_issues') or 0):return 86400
+    dates=[]
+    for i in issues:
+        found=[]
+        for k in ('cover_date','store_date'):
+            try:found.append(datetime.date.fromisoformat(str(i.get(k) or '')))
+            except ValueError:pass
+        if not found:return 86400
+        dates.extend(found)
+    return 30*86400 if max(dates)<datetime.date.today()-datetime.timedelta(days=730) else 86400
+
 def series_gaps(rows,cached_only=False,volume=None):
     if not rows and not volume:return {'state':'unchecked'}
     if not KEY.is_file():return {'state':'unconfigured'}
@@ -357,7 +399,7 @@ def series_gaps(rows,cached_only=False,volume=None):
                 offset+=len(items)
                 if offset>=total:break
             if len(issues)!=total or len({i.get('id') for i in issues})!=total:return {'state':'temporary'}
-            cache_put('series-issues',str(vid),issues,86400)
+            cache_put('series-issues',str(vid),issues,historical_catalog_ttl(v,issues))
         have=set();unknown=0
         for row in rows:
             ident=identity(row,{})
@@ -438,7 +480,7 @@ def large_scan_step(skip=()):
         with connection() as c:
             used=c.execute('SELECT count(*) FROM calls WHERE at>?',(now-3600,)).fetchone()[0]
             row=c.execute("SELECT vid,total,items FROM large_scan WHERE state='pending' AND retry_at<=?"+(' AND vid NOT IN ('+','.join('?' for _ in skip)+')' if skip else '')+" ORDER BY updated LIMIT 1",(now,*skip)).fetchone()
-        if used>=52 or not row or cache_get('provider','pause'):return False
+        if used>=HISTORICAL_LIMIT or not row or cache_get('provider','pause'):return False
         vid,total,raw=row;items=json.loads(raw);offset=len(items)
         with connection() as c:scope=c.execute('SELECT publisher FROM large_scan_scope WHERE vid=?',(vid,)).fetchone()
         pub=scope[0] if scope else None

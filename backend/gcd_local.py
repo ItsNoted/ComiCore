@@ -94,6 +94,53 @@ def gaps(pub,series,rows,canonical=None,c=None):
     finally:
         if own:c.close()
 
+# Exact, publisher-confirmed source labels for catalog titles that omit
+# franchise branding. No general fuzzy matching or guessed publisher.
+# Distributor listing: https://prhcomics.com/book/?isbn=76156801494500211
+VERIFIED_RELEASE_ALIASES={
+    # Distributor confirms the short issue title, full series title and publisher.
+    # https://prhcomics.com/book/?isbn=76156801606200411
+    'mastersoftheuniversegenesis':
+        ('darkhorsecomics','Dark Horse Comics',2026,239563,'hemanandthemastersoftheuniversegenesis'),
+    'minorthreatswelcometotwilightvillainsandvignettes':
+        ('darkhorsecomics','Dark Horse Comics',2026,241646,'welcometotwilightvillainsandvignettes'),
+}
+def verified_release_publisher(title,year,keys=()):
+    alias=VERIFIED_RELEASE_ALIASES.get(cv.title_key(title))
+    if not alias or int(year)!=alias[2]:return None
+    known={publisher(k) for k in keys if k}
+    return alias[1] if not known or known=={alias[0]} else None
+
+def release_title_volumes(c,key,title,year,current=False):
+    # GCD sometimes records the cover title as a parenthetical alternate,
+    # e.g. Gunslinger (Gunslinger Spawn). Accept only a complete alternate
+    # title that extends the base title, never a substring or arbitrary suffix.
+    titles=list(dict.fromkeys(cv.norm(t) for t in cv.series_aliases(title) if cv.norm(t)))
+    title_keys={cv.title_key(t) for t in cv.series_aliases(title)}
+    if not titles:return []
+    clause=' AND current=1' if current else ''
+    exact=c.execute('SELECT * FROM series WHERE publisher_key=? AND normalized IN ('+','.join('?' for _ in titles)+') AND year_uncertain=0 AND year<=?'+clause,(key,*titles,int(year))).fetchall()
+    rows={r['id']:r for r in exact}
+    alias=VERIFIED_RELEASE_ALIASES.get(cv.title_key(title))
+    if alias and key==alias[0] and int(year)==alias[2]:
+        v=c.execute("SELECT * FROM series WHERE id=? AND publisher_key=? AND normalized=? AND year=? AND year_uncertain=0"+clause,(alias[3],key,alias[4],alias[2])).fetchone()
+        if v:rows[v['id']]=v
+    # Publisher-confirmed aliases, scoped to a specific catalog series and year.
+    # https://imagecomics.com/comics/series/deadly-tales-of-the-gunslinger-spawn
+    if key=='image' and cv.title_key(title)=='deadlytalesofthegunslingerspawn' and int(year)>=2024:
+        alternate=c.execute("SELECT * FROM series WHERE id=? AND publisher_key=? AND normalized=? AND year=2024 AND year_uncertain=0"+clause,(218881,key,'deadlytalesofthegunslinger')).fetchone()
+        if alternate:rows[alternate['id']]=alternate
+    for alias in titles:
+        if len(alias)<5:continue
+        candidates=c.execute("SELECT * FROM series WHERE publisher_key=? AND year_uncertain=0 AND year<=? AND name LIKE '%(%)' AND normalized LIKE ?"+clause,(key,int(year),'%'+alias)).fetchall()
+        for v in candidates:
+            parts=re.fullmatch(r'(.+?)\s*\(([^()]+)\)\s*',v['name'])
+            if not parts:continue
+            base,alternate=map(cv.title_key,parts.groups())
+            if alternate in title_keys and base and alternate.startswith(base) and alternate!=base:
+                rows[v['id']]=v
+    return list(rows.values())
+
 def release_match(title, number, release_year, publisher_keys, c=None):
     """Identify one dated issue in the offline GCD snapshot; never fabricate CV IDs."""
     if not ready() or not title or not cv.number(number):return None
@@ -103,7 +150,7 @@ def release_match(title, number, release_year, publisher_keys, c=None):
     try:
         matches={}
         for key in keys:
-            volumes=c.execute("SELECT * FROM series WHERE publisher_key=? AND normalized=? AND year_uncertain=0 AND year<=?",(key,cv.norm(title),int(release_year))).fetchall()
+            volumes=release_title_volumes(c,key,title,release_year)
             for v in volumes:
                 for i in c.execute("SELECT * FROM issue WHERE series_id=?",(v['id'],)):
                     if cv.number(number) not in issue_numbers(i['number']):continue
@@ -130,8 +177,7 @@ def release_count(item):
             volumes=c.execute('SELECT * FROM series WHERE id=?',(exact['series_id'],)).fetchall()
         else:
             if not num.isdigit() or int(num)<=1:return None
-            aliases=list(dict.fromkeys(cv.norm(t) for t in cv.series_aliases(item['title'])))
-            volumes=c.execute('SELECT * FROM series WHERE publisher_key=? AND normalized IN ('+','.join('?' for _ in aliases)+') AND current=1 AND year_uncertain=0 AND year<=?',(publisher(pub),*aliases,int(item['year']))).fetchall()
+            volumes=release_title_volumes(c,publisher(pub),item['title'],item['year'],current=True)
         for v in volumes:
             numbers=set();observed=False;previous=False
             for r in c.execute('SELECT number,key_date,on_sale_date,on_sale_uncertain FROM issue WHERE series_id=?',(v['id'],)):
