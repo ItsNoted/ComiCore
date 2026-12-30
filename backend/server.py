@@ -29,7 +29,7 @@ def setting(name,default):
 ROOT=pathlib.Path(setting('root','/comics')).resolve()
 DB=DATA/'archive.sqlite3'; COVERS=DATA/'covers'; COVERS.mkdir(mode=0o700,exist_ok=True)
 DIST=BASE/'dist'; COVERAGE_DB=DATA/'series-coverage.sqlite3'
-SCAN_STATE={'state':'starting','current':None,'next_at':None}; SCAN_BACKGROUND_LIMIT=comicvine.HOUR_LIMIT; SCAN_INTERVAL=5
+SCAN_STATE={'state':'starting','current':None,'next_at':None}; SCAN_BACKGROUND_LIMIT=comicvine.BACKGROUND_LIMIT; SCAN_INTERVAL=5
 SCAN_WHERE="s.file_count>0 AND lower(s.publisher) NOT IN ('extras','doubles','unknown','unorganized','#dubs','#unorganized')"
 HOST=str(setting('host','127.0.0.1')); PORT=int(setting('port',18872))
 EXT={'.cbz','.cbr','.cb7','.cbt','.pdf'}; IMAGES={'.jpg','.jpeg','.png','.webp','.gif','.bmp','.avif'}
@@ -850,8 +850,8 @@ def register_new_series(vid, verified=None,followed=True):
         except Exception:path.rmdir();raise
         with sqlite3.connect(DB,timeout=10) as c:add_tracked_placeholders(c)
         new_series.note_recent_addition(pub,series)
-        # Registration itself schedules metadata; opening the series is not required.
-        enqueue_page_lookup(pub,series,priority=0)
+        # Newly added series have priority over historic coverage and poster enrichment.
+        enqueue_page_lookup(pub,series,priority=2)
         if followed:AUTO_WAKE.set()
         return {'publisher':pub,'series':series,'added':True}
     finally:INDEX_LOCK.release()
@@ -1429,6 +1429,9 @@ def scan_loop():
                 SCAN_STATE.update(state='unconfigured',current=None,next_at=None);time.sleep(300);continue
             with comicvine.connection() as c:
                 calls=c.execute('SELECT count(*) FROM calls WHERE at>?',(int(time.time())-3600,)).fetchone()[0]
+            with sqlite3.connect(COVERAGE_DB,timeout=3) as c:priority_due=c.execute('SELECT 1 FROM page_lookup_queue WHERE priority>0 AND next_at<=? LIMIT 1',(int(time.time()),)).fetchone()
+            if priority_due:
+                SCAN_STATE.update(state='waiting',current=None,next_at=int(time.time())+15);time.sleep(15);continue
             if calls>=SCAN_BACKGROUND_LIMIT or comicvine.cache_get('provider','pause'):
                 SCAN_STATE.update(state='rate_limit',current=None,next_at=int(time.time())+60);time.sleep(60);continue
             with db() as c:
@@ -2300,7 +2303,7 @@ def file_download_result(src,target):
         counts=result['counts'];held=counts.get('unmatched',0)+counts.get('invalid',0);name=src.name
         verified_target=target.get('bundle_run')
         if verified_target and counts.get('imported'):
-            enqueue_page_lookup(verified_target['publisher'],verified_target['series'],priority=0)
+            enqueue_page_lookup(verified_target['publisher'],verified_target['series'],priority=2)
         if not held:
             if plan and plan.get('corrected_source_record'):remove_verified_wrong_route_duplicates(plan['corrected_source_record'],verified_target)
             elif plan and plan['spec'].get('corrected_original_publisher') and old:remove_verified_wrong_route_duplicates(old,verified_target)
@@ -2735,10 +2738,16 @@ def following_summary():
 # Page reads never wait on external metadata or the provider's network lock.
 PAGE_LOOKUP_WAKE=threading.Event()
 PAGE_LOOKUP_ACTIVE=None
-def cv_available(limit):
+def cv_retry_at(limit):
     now=int(time.time())
-    with comicvine.connection() as c:calls=c.execute('SELECT count(*) FROM calls WHERE at>?',(now-3600,)).fetchone()[0]
-    return comicvine.KEY.is_file() and calls<limit and not comicvine.cache_get('provider','pause') and not comicvine.cache_get('provider','auth-primary')
+    with comicvine.connection() as c:
+        calls=[r[0] for r in c.execute('SELECT at FROM calls WHERE at>=? ORDER BY at',(now-3600,))]
+        pauses=[r[0] for r in c.execute("SELECT expires FROM cached WHERE kind='provider' AND key IN ('pause','auth-primary') AND expires>?",(now,))]
+    allowance=calls[len(calls)-limit]+3601 if len(calls)>=limit else now
+    return max([now,allowance,*pauses])
+
+def cv_available(limit):
+    return comicvine.KEY.is_file() and cv_retry_at(limit)<=int(time.time())
 def enqueue_page_lookup(pub,series,priority=1):
     now=int(time.time());key=(pub,series)
     with sqlite3.connect(COVERAGE_DB,timeout=3) as c:
@@ -2749,6 +2758,13 @@ def enqueue_page_lookup(pub,series,priority=1):
         actual=c.execute('SELECT requested,next_at FROM page_lookup_queue WHERE publisher=? AND series=?',key).fetchone()
     PAGE_LOOKUP_WAKE.set()
     return (int(actual[0]),int(actual[1]))
+def prioritize_recent_metadata():
+    now=int(time.time())
+    with new_series.conn() as c:
+        recent=c.execute('SELECT publisher,series FROM series_recent WHERE added_at>=?',(now-86400,)).fetchall()
+    with sqlite3.connect(COVERAGE_DB,timeout=3) as c:
+        c.executemany('UPDATE page_lookup_queue SET priority=max(priority,2),next_at=min(next_at,?) WHERE publisher=? AND series=?',[(now,pub,series) for pub,series in recent])
+
 def canonical_volume(pub,series,tracked=None):
     if tracked and tracked.get('volume'):return tracked['volume']
     title,year=(tracked['title'],tracked['start_year']) if tracked else comicvine.clean_series(series)
@@ -2797,13 +2813,15 @@ def page_lookup_loop():
                 if not cv_ok and not gcd_ok:
                     # A blocked provider is deferred, not a forever-running check.
                     with sqlite3.connect(COVERAGE_DB,timeout=3) as c:
-                        c.execute('UPDATE page_lookup_queue SET next_at=? WHERE publisher=? AND series=?',(now+300,*key))
+                        c.execute('UPDATE page_lookup_queue SET next_at=? WHERE publisher=? AND series=?',(max(now+15,cv_retry_at(comicvine.HOUR_LIMIT if item['priority'] else SCAN_BACKGROUND_LIMIT)),*key))
                     continue
                 result={};PAGE_LOOKUP_ACTIVE=key
                 try:
                     with db() as c:rows=[dict(r) for r in c.execute('SELECT id,publisher,series,title,year,format FROM comics WHERE publisher=? AND series=? LIMIT 10001',key)]
                     if len(rows)>10000:result={'state':'too_large'}
-                    elif cv_ok:result=series_gap_result(pub,series,rows,prefer_live=True)
+                    elif cv_ok:
+                        with comicvine.background_requests(not item['priority']):
+                            result=series_gap_result(pub,series,rows,prefer_live=True)
                     elif v:
                         result=gcd_provider.gaps(v,rows) or {'state':'temporary'}
                         if rows:save_coverage(pub,series,result,rows)
@@ -2811,7 +2829,11 @@ def page_lookup_loop():
                 finally:PAGE_LOOKUP_ACTIVE=None
                 state=result.get('state')
                 with sqlite3.connect(COVERAGE_DB,timeout=3) as c:
-                    if state=='matched' and (result.get('unknown_catalog') or result.get('unknown_local')):
+                    if item['priority'] and not cv_ok and state=='matched':
+                        # Local/GCD metadata is useful now, but don't silently discard a
+                        # user's queued Comic Vine refresh while its allowance is full.
+                        c.execute('UPDATE page_lookup_queue SET next_at=? WHERE publisher=? AND series=?',(max(now+15,cv_retry_at(comicvine.HOUR_LIMIT)),*key))
+                    elif state=='matched' and (result.get('unknown_catalog') or result.get('unknown_local')):
                         c.execute('UPDATE page_lookup_queue SET next_at=? WHERE publisher=? AND series=?',(now+6*3600,*key))
                     elif state in ('matched','unmatched','checking','too_large'):
                         c.execute('DELETE FROM page_lookup_queue WHERE publisher=? AND series=?',key)
@@ -3007,12 +3029,12 @@ class Handler(BaseHTTPRequestHandler):
                 with db() as c:known=c.execute('SELECT 1 FROM series_stats WHERE publisher=? AND series=?',(pub,series)).fetchone()
                 if not known:return self.j({'error':'Series not found.'},404)
                 if not comicvine.KEY.is_file():return self.j({'error':'Configure a Comic Vine key in Settings first.'},422)
-                if not cv_available(comicvine.HOUR_LIMIT):return self.j({'error':'Comic Vine is temporarily unavailable; provider retry limits are being respected.'},409)
+                now=int(time.time());retry_at=cv_retry_at(comicvine.HOUR_LIMIT)
                 with sqlite3.connect(COVERAGE_DB,timeout=3) as c:
                     c.execute('DELETE FROM page_lookup_retry WHERE publisher=? AND series=?',(pub,series))
-                    c.execute('UPDATE page_lookup_queue SET next_at=?,requested=?,priority=1 WHERE publisher=? AND series=?',(int(time.time()),int(time.time()),pub,series))
-                enqueue_page_lookup(pub,series)
-                return self.j({'message':'Comic Vine metadata lookup queued.'},202)
+                    c.execute('INSERT INTO page_lookup_queue VALUES (?,?,?,?,3) ON CONFLICT(publisher,series) DO UPDATE SET next_at=excluded.next_at,requested=excluded.requested,priority=3',(pub,series,now,retry_at))
+                PAGE_LOOKUP_WAKE.set()
+                return self.j({'message':'Comic Vine metadata lookup queued; automatically resumes when allowance returns.' if retry_at>now else 'Comic Vine metadata lookup queued.','retry_at':retry_at if retry_at>now else None},202)
             if self.path.startswith('/api/nzb/'):return self.j({'error':'NZB support is disabled.'},404)
             if self.path=='/api/nzb/scan':
                 try:
@@ -3290,22 +3312,23 @@ if __name__=='__main__':
     if DB.exists() and os.environ.get('COMICS_MANUAL_ONLY',os.environ.get('COMICS_TEST_MANUAL_ONLY'))=='1':reconcile_test_inbox()
     threading.Thread(target=index_loop,daemon=True).start()
     threading.Thread(target=offline_scan_loop,daemon=True,name='gcd-offline-coverage').start()
+    prioritize_recent_metadata()
     threading.Thread(target=page_lookup_loop,daemon=True,name='series-page-metadata').start()
-    threading.Thread(target=large_scan_loop,daemon=True,name='large-series-metadata').start()
+    threading.Thread(target=comicvine.run_background,args=(large_scan_loop,),daemon=True,name='large-series-metadata').start()
     threading.Thread(target=gcd_scan_loop,daemon=True,name='gcd-metadata').start()
     if os.environ.get('COMICS_MANUAL_ONLY',os.environ.get('COMICS_TEST_MANUAL_ONLY'))!='1':
-        threading.Thread(target=scan_loop,daemon=True,name='comicvine-coverage').start()
-        threading.Thread(target=discovery_loop,daemon=True,name='new-series-discovery').start()
+        threading.Thread(target=comicvine.run_background,args=(scan_loop,),daemon=True,name='comicvine-coverage').start()
+        threading.Thread(target=comicvine.run_background,args=(discovery_loop,),daemon=True,name='new-series-discovery').start()
         threading.Thread(target=source_feed_loop,daemon=True,name='getcomics-releases').start()
         threading.Thread(target=source_link_loop,daemon=True,name='getcomics-listing-checks').start()
-        threading.Thread(target=source_metadata_loop,daemon=True,name='release-series-counts').start()
-        threading.Thread(target=auto_download_loop,daemon=True,name='new-series-auto-download').start()
+        threading.Thread(target=comicvine.run_background,args=(source_metadata_loop,),daemon=True,name='release-series-counts').start()
+        threading.Thread(target=comicvine.run_background,args=(auto_download_loop,),daemon=True,name='new-series-auto-download').start()
     else:
         threading.Thread(target=test_source_feed_loop,daemon=True,name='test-feed-twice-daily').start()
     threading.Thread(target=bundle_link_loop,daemon=True,name='bundle-link-checks').start()
-    threading.Thread(target=bundle_metadata_loop,daemon=True,name='bundle-catalog-preflight').start()
-    threading.Thread(target=held_bundle_loop,daemon=True,name='held-bundle-recovery').start()
-    threading.Thread(target=discover_cv_covers.loop,args=(source_feed,resolve_release_volume),daemon=True,name='discover-cv-covers').start()
+    threading.Thread(target=comicvine.run_background,args=(bundle_metadata_loop,),daemon=True,name='bundle-catalog-preflight').start()
+    threading.Thread(target=comicvine.run_background,args=(held_bundle_loop,),daemon=True,name='held-bundle-recovery').start()
+    threading.Thread(target=comicvine.run_background,args=(discover_cv_covers.loop,source_feed,resolve_release_volume),daemon=True,name='discover-cv-covers').start()
     threading.Thread(target=bulk_download_loop,daemon=True,name='series-bulk-download').start()
     def tailnet_listener():
         while True:

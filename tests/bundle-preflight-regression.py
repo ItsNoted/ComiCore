@@ -92,7 +92,7 @@ print('PASS: background retry with no transfer, no duplicate/repeated filing, ge
 # The new series is automatically queued, before navigating to its page.
 newfolder=server.bundle_plan(sub)['folder'];newkey=(newfolder['publisher'],newfolder['series'])
 with sqlite3.connect(server.COVERAGE_DB) as c:
- assert c.execute('SELECT priority FROM page_lookup_queue WHERE publisher=? AND series=?',newkey).fetchone()==(0,)
+ assert c.execute('SELECT priority FROM page_lookup_queue WHERE publisher=? AND series=?',newkey).fetchone()==(2,)
 # A complete GCD-backed series must not become a blocked spinner just
 # because Comic Vine is waiting. A real overview call uses local data.
 server.comicvine.KEY.write_text('fixture-only')

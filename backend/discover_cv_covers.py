@@ -135,7 +135,7 @@ def loop(feed,resolve):
   try:
    now=int(time.time())
    with comicvine.connection() as c:used=c.execute('SELECT count(*) FROM calls WHERE at>?',(now-3600,)).fetchone()[0]
-   cv_ready=comicvine.KEY.is_file() and not comicvine.cache_get('provider','pause') and not comicvine.cache_get('provider','auth-primary') and used<min(150,comicvine.HOUR_LIMIT-10)
+   cv_ready=comicvine.KEY.is_file() and not comicvine.cache_get('provider','pause') and not comicvine.cache_get('provider','auth-primary') and used<comicvine.BACKGROUND_LIMIT
    source_ready=getcomics.pause_until()<=time.time()
    if not source_ready and not cv_ready:time.sleep(60);continue
    with conn() as c:

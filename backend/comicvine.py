@@ -1,5 +1,6 @@
 """Comic Vine lookup for private, on-demand issue metadata. Never uploads files."""
 import json, os, pathlib, re, sqlite3, threading, time, unicodedata, datetime
+from contextlib import contextmanager
 import urllib.request, urllib.parse, urllib.error
 from html.parser import HTMLParser
 
@@ -12,6 +13,21 @@ ORIGIN='https://comicvine.gamespot.com/api/'
 # Keep an aggregate rolling budget below the 200-per-resource limit
 # documented by other Comic Vine clients. Never rotate keys to bypass limits.
 HOUR_LIMIT=180
+# Reserve one third of the shared allowance for explicitly requested metadata.
+BACKGROUND_LIMIT=120
+REQUEST_CONTEXT=threading.local()
+@contextmanager
+def background_requests(enabled=True):
+    previous=getattr(REQUEST_CONTEXT,'background',False)
+    REQUEST_CONTEXT.background=enabled or previous
+    try:yield
+    finally:REQUEST_CONTEXT.background=previous
+
+def run_background(fn,*args):
+    with background_requests():return fn(*args)
+
+def request_limit():
+    return BACKGROUND_LIMIT if getattr(REQUEST_CONTEXT,'background',False) else HOUR_LIMIT
 MIN_REQUEST_INTERVAL=2.5
 PACE_LOCK=threading.Lock()
 LAST_REQUEST_START=0.0
@@ -62,7 +78,7 @@ def request(endpoint,params,publisher_name=None):
         c.execute('BEGIN IMMEDIATE')
         c.execute('DELETE FROM calls WHERE at<?',(now-3600,))
         c.execute('DELETE FROM call_routes WHERE at<?',(now-86400,))
-        if c.execute('SELECT count(*) FROM calls').fetchone()[0]>=HOUR_LIMIT:
+        if c.execute('SELECT count(*) FROM calls').fetchone()[0]>=request_limit():
             raise Temporary('Comic Vine lookup budget reached')
         if cache_get('provider','pause') or cache_get('provider','auth-'+scope):raise Temporary('Comic Vine temporarily unavailable')
         c.execute('INSERT INTO calls VALUES (?)',(now,))
