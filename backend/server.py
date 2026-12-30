@@ -1097,12 +1097,13 @@ def queue_selected_release(page):
     if downloads.bundle_is_blocked(page):raise ValueError('Bundle source is blocklisted after a confirmed link failure.')
     # The single-issue download is independent of volume registration.
     # Exact public listing identity is checked by the existing source verifier.
-    feed=source_feed();extra=next((i for i in feed.get('extras',[]) if i['page']==page),None)
-    if not extra:
-        raw=source_releases.lookup_item(page)
-        if raw and raw.get('kind')=='bundle':
-            values=source_feed({'updated':int(time.time()),'items':[],'extras':[raw]})['extras'];extra=values[0] if values else None
-    if extra:return queue_extra_release(extra)
+    # Resolve only the selected listing. The reserve has precedence over the
+    # RSS/search fallback exactly as in the full Discover feed.
+    raw=next((i for i in source_releases.recent_bundle_items() if i['page']==page),None)
+    if not raw:raw=source_releases.lookup_item(page)
+    if raw and raw.get('kind')=='bundle':
+        values=source_feed({'updated':int(time.time()),'items':[],'extras':[raw]})['extras']
+        if values:return queue_extra_release(values[0])
     item=discover_entry(page)
     if not item or not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?',str(item['number'])):raise ValueError('Select a single issue from Discover.')
     with SOURCE_QUEUE_LOCK:

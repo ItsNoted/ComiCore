@@ -61,7 +61,23 @@ try:
  except urllib.error.HTTPError as e:assert e.code==404,e.code
 finally:seed.unlink()
 assert server.source_feed()['downloads_enabled']
-b=wait_job(bundle)
+# A selected release must never recompute the whole Discover feed.
+# The reserve may have a listing only in the search cache, not in RSS.
+source_releases.remember_search([bundle])
+feed=source_releases.read()
+source_releases.CACHE.write_text(json.dumps({**feed,'extras':[collection]}))
+assert any(i['page']==bundle['page'] for i in server.source_feed()['extras'])
+original_feed=server.source_feed
+calls=[]
+def targeted_feed(raw=None):
+ assert raw is not None,'Download recalculated the full feed'
+ assert len(raw.get('items',[]))+len(raw.get('extras',[]))<=1
+ calls.append(raw)
+ return original_feed(raw)
+server.source_feed=targeted_feed
+try:b=wait_job(bundle)
+finally:server.source_feed=original_feed
+assert len(calls)==1 and calls[0]['extras']==[bundle],calls
 for key,value in mode.items():
  if value is not None:os.environ[key]=value
 print('Bundle counts',b.get('bundle_result'));assert b['status']=='complete' and not b['filed'] and b['bundle_result']['counts']=={'duplicate':1,'imported':1,'unmatched':1},b
