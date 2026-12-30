@@ -1,7 +1,7 @@
 # Security status
 
-**Checked:** 2026-12-29 (Eastern)
+**Checked:** 2026-12-30 (Eastern)
 
-**Revision reviewed:** `main@edc3e72e1b5b262d017775d00f90831d6da522e8`
+**Revision reviewed:** `main@af1db421b348ea6f6e7a68a5816441e9d2ddf643`
 
-Gitleaks, Semgrep and fresh Trivy source/isolated-runtime scans completed; published image access was unavailable and three static parsing diagnostics remain. A tested [runtime package update](https://github.com/ItsNoted/ComiCore/pull/1) reduces high-severity package findings from 13 to 9; upstream proxy dependencies remain pending. No deployment.
+Gitleaks, Semgrep and fresh Trivy source/exact-revision isolated-runtime scans completed; no new actionable application findings confirmed. Published tag access unavailable; three parsing diagnostics, upstream proxy dependencies and [tested runtime package update](https://github.com/ItsNoted/ComiCore/pull/1) remain pending. No deployment.
