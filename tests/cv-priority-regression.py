@@ -66,3 +66,27 @@ with patch.object(cv.OPENER,'open',fake_open):
     assert priority==3 and next_at==res['retry_at']
   finally:http.shutdown();http.server_close()
 print('PASS: background reserve at request boundary; manual capacity; hard cap; real provider pause; thread isolation; new-series priority; saturated HTTP refresh queued.')
+
+# Check All spacing is distinct from Comic Vine pacing. A provider pause
+# returned during one lookup stops the queue before the next request.
+from contextlib import ExitStack
+pending=[{'publisher':'Synthetic','series':'Fixture (2026)','number':str(i),'origin':'lookup'} for i in (1,2)]
+sleep=[];lookups=[];states=[];pause=[0]
+original_time=time.time
+with ExitStack() as stack:
+ stack.enter_context(patch.object(new_series,'bulk_pending',lambda:pending))
+ stack.enter_context(patch.object(new_series,'bulk_set',lambda *a:states.append(a)))
+ stack.enter_context(patch.object(server.downloads,'list_jobs',lambda:[]))
+ stack.enter_context(patch.object(server.getcomics,'pause_until',lambda:pause[0]))
+ stack.enter_context(patch.object(time,'sleep',lambda v:sleep.append(v)))
+ stack.enter_context(patch.object(server,'check_issue_source',lambda *a,**kw:lookups.append(a)))
+ assert server._bulk_download_pass() and sleep==[1.5,1.5] and len(lookups)==2
+ pause[0]=original_time()+60;lookups.clear();sleep.clear()
+ assert not server._bulk_download_pass() and not lookups and not sleep
+ pause[0]=0
+ def trigger_pause(*a,**kw):
+  lookups.append(a);pause[0]=original_time()+60
+ with patch.object(server,'check_issue_source',trigger_pause):
+  server._bulk_download_pass()
+ assert len(lookups)==1 and sleep==[1.5] and states[-1][-1]=='pending'
+print('PASS: 1.5-second Check All spacing; provider pause stops further lookups.')

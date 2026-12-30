@@ -2459,7 +2459,7 @@ def queue_series_batch(pub,series,check_only=False):
     count=new_series.bulk_add(pub,series,numbers,origin='lookup' if check_only else 'batch')
     if count:BULK_WAKE.set()
     return {'queued':count,'remaining':len(r['missing']),'message':f'{count} issues queued for '+('search check' if check_only else 'download') if count else 'No additional issues to '+('check' if check_only else 'download')}
-BULK_LOOKUP_DELAY=2.5
+BULK_LOOKUP_DELAY=1.5
 BULK_MUTATION_LOCK=threading.RLock()
 def bulk_download_pass():
     with BULK_MUTATION_LOCK:return _bulk_download_pass()
