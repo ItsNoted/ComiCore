@@ -579,22 +579,42 @@ button:not(:disabled){cursor:pointer}a[aria-disabled=true]{opacity:.42;pointer-e
  .downloads-shell .transfer-history-table.transfer-compact tr+tr{border-top:1px solid #ffffff10!important}
 }
 
-/* Waiting transfers share a warmer, distinctly outlined queue panel. */
+/* Waiting transfers: espresso panel, numbered queue, compact actions and metadata. */
 .downloads-shell .transfer-table-wrap:has(.transfer-queue-table){
- background:radial-gradient(ellipse at 85% 0%,#67402675 0%,transparent 65%),linear-gradient(145deg,#36271f 0%,#29211e 48%,#1d1d1f 100%);
- border:1px solid #98633b;border-radius:10px;overflow:hidden;
- box-shadow:0 4px 14px #100b0826
+ background:linear-gradient(142deg,#2b211c 0%,#211915 45%,#171312 100%);
+ border:1px solid #4e3b2f;border-radius:10px;overflow:hidden;
+ box-shadow:0 4px 16px #0f090830
 }
-.downloads-shell .transfer-queue-table thead{background:#422d20;color:#edc6a0}
+.downloads-shell .transfer-queue-table thead{background:#32241d;color:#d3c8bc}
 @media(max-width:720px){
- .downloads-shell .transfer-table-wrap:has(.transfer-queue-table){border:1px solid #98633b;border-radius:10px;overflow:hidden}
+ .downloads-shell .transfer-table-wrap:has(.transfer-queue-table){border:1px solid #4e3b2f;border-radius:10px;overflow:hidden}
  .downloads-shell .transfer-queue-table.transfer-compact tbody{gap:0}
  .downloads-shell .transfer-queue-table.transfer-compact tr{
-  background:transparent;border:0!important;border-radius:0;padding:10px 12px!important
+  display:grid;grid-template-columns:26px max-content minmax(0,1fr) auto;
+  grid-template-areas:"pos file file actions" "pos status time actions";
+  column-gap:8px;row-gap:4px;align-items:center;
+  background:transparent;border:0!important;border-radius:0;padding:10px 11px!important
  }
- .downloads-shell .transfer-queue-table.transfer-compact tr+tr{border-top:1px solid #e8ab6b22!important}
+ .downloads-shell .transfer-queue-table.transfer-compact tr+tr{border-top:1px solid #b68f6526!important}
+ .downloads-shell .transfer-queue-table.transfer-compact tr::before{
+  content:attr(data-queue-index);grid-area:pos;align-self:start;justify-self:center;
+  display:grid;place-items:center;width:26px;height:24px;border:0;
+  border-radius:0;background:transparent;color:#bca48a;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums
+ }
+ .downloads-shell .transfer-queue-table.transfer-compact .transfer-file{grid-area:file}
+ .downloads-shell .transfer-queue-table.transfer-compact td:nth-child(2){grid-area:status}
+ .downloads-shell .transfer-queue-table.transfer-compact .transfer-time{grid-area:time;white-space:normal;font-size:10px;line-height:1.2}
+ .downloads-shell .transfer-queue-table.transfer-compact .transfer-size{grid-column:2/-1;grid-row:auto}
+ .downloads-shell .transfer-queue-table.transfer-compact .transfer-action{grid-area:actions}
+ .downloads-shell .transfer-queue-table.transfer-compact .transfer-control-buttons{gap:5px;flex-wrap:nowrap}
+ .downloads-shell .transfer-queue-table.transfer-compact .transfer-control-buttons button{
+  width:32px;min-width:32px;height:34px;min-height:34px;padding:0!important;
+  display:inline-flex;justify-content:center;align-items:center;border:1px solid #5e4839;border-radius:7px;color:#e0d2c2!important;background:#30221b
+ }
+ .downloads-shell .transfer-queue-table.transfer-compact .transfer-control-buttons button svg{width:16px;height:16px}
+ .downloads-shell .transfer-queue-table.transfer-compact .transfer-action-label{display:none}
  .downloads-shell .transfer-queue-table .transfer-badge.queued,
  .downloads-shell .transfer-queue-table .transfer-badge.lookup_queued{
-  color:#efbe89;background:#63432655;border-color:#a36a3c88
+  color:#c9b295;background:#ac805218;border-color:#99734d66
  }
 }
