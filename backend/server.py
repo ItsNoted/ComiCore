@@ -629,6 +629,10 @@ def materialize_bundle_plan(plan):
     if run.get('source_verified'):source_releases.register_source_bundle(run['source_page'],run)
     return run
 
+def source_downloads_enabled():
+    # Explicitly selected releases work in either worker mode; seed-only previews stay locked.
+    return not (DATA/'discover-seed.json').is_file() or os.environ.get('COMICS_MANUAL_ONLY',os.environ.get('COMICS_TEST_MANUAL_ONLY'))=='1'
+
 def source_feed(raw=None):
     if raw is None:
         raw=source_releases.read()
@@ -730,7 +734,7 @@ def source_feed(raw=None):
         if plan and plan['missing']==0 and plan['folder']:owned={**plan['folder'],'file_count':plan['owned']}
         elif plan and plan['missing']>0:owned=None
         extras.append({**r,'bundle_ready':bundle_download_ready(plan),'bundle_metadata_state':('source' if plan and plan['spec'].get('source_verified') else 'ready' if bundle_metadata_ready(plan) else catalog_states.get(r['page'],{}).get('state','pending')),'bundle_metadata_message':catalog_states.get(r['page'],{}).get('message'),'bundle_coverage':{k:plan[k] for k in ('owned','missing','total')} if plan else None,'publisher':bundle_pub,'local':{'publisher':owned['publisher'],'series':owned['series'],'files':owned['file_count']} if owned and owned['file_count']>0 else None,'cover':(cover_manifest.get(r['page']) or {}).get('cover') or (cv_covers.get(r['page']) or {}).get('cover') or source_releases.safe_thumb(r.get('search_cover'))})
-    return {'updated':raw['updated'],'items':items,'extras':extras,'error':SOURCE_FEED_STATE['error'],'preview':preview,'downloads_enabled':not preview or os.environ.get('COMICS_MANUAL_ONLY',os.environ.get('COMICS_TEST_MANUAL_ONLY'))=='1'}
+    return {'updated':raw['updated'],'items':items,'extras':extras,'error':SOURCE_FEED_STATE['error'],'preview':preview,'downloads_enabled':source_downloads_enabled()}
 def discover_entry(page):
     raw=source_releases.lookup_item(page)
     if not raw or raw.get('kind','issue')!='issue':return None
@@ -3056,7 +3060,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/source-releases/match-add':
                 try:return self.j(match_and_add_release(str(d.get('page',''))[:500]),201)
                 except ValueError as e:return self.j({'error':str(e)},422)
-            if self.path=='/api/source-releases/download' and os.environ.get('COMICS_MANUAL_ONLY',os.environ.get('COMICS_TEST_MANUAL_ONLY'))=='1':
+            if self.path=='/api/source-releases/download' and source_downloads_enabled():
                 try:result,status=queue_selected_release(str(d.get('page',''))[:500])
                 except ValueError as e:return self.j({'error':str(e)[:180]},422)
                 return self.j(result,status)

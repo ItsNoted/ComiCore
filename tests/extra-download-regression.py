@@ -1,4 +1,4 @@
-import io,json,zipfile,threading,time,email.utils,urllib.request,urllib.error,http.cookiejar,sqlite3
+import os,io,json,zipfile,threading,time,email.utils,urllib.request,urllib.error,http.cookiejar,sqlite3
 import gcd_local
 from PIL import Image
 import server,downloads,bundle_import,source_releases,getcomics
@@ -50,7 +50,21 @@ def wait_job(i):
 try:post('/api/source-releases/download',{'page':collection['page']});raise AssertionError('Collection unexpectedly downloadable')
 except urllib.error.HTTPError as e:assert e.code==422,e.code
 assert all(i['page']!=collection['page'] for i in server.source_feed()['extras'])
-b=wait_job(bundle);print('Bundle counts',b.get('bundle_result'));assert b['status']=='complete' and not b['filed'] and b['bundle_result']['counts']=={'duplicate':1,'imported':1,'unmatched':1},b
+# Exercise a real native installation with automatic background workers enabled.
+mode={key:os.environ.pop(key,None) for key in ('COMICS_MANUAL_ONLY','COMICS_TEST_MANUAL_ONLY')}
+assert server.source_feed()['downloads_enabled']
+seed=server.DATA/'discover-seed.json'
+seed.write_text('{}')
+try:
+ assert not server.source_feed()['downloads_enabled']
+ try:post('/api/source-releases/download',{'page':bundle['page']});raise AssertionError('Seed preview download unexpectedly enabled')
+ except urllib.error.HTTPError as e:assert e.code==404,e.code
+finally:seed.unlink()
+assert server.source_feed()['downloads_enabled']
+b=wait_job(bundle)
+for key,value in mode.items():
+ if value is not None:os.environ[key]=value
+print('Bundle counts',b.get('bundle_result'));assert b['status']=='complete' and not b['filed'] and b['bundle_result']['counts']=={'duplicate':1,'imported':1,'unmatched':1},b
 assert (downloads.OUT/b['filename']).is_file();assert len(list(folder.glob('*.cbz')))==2
 bad=io.BytesIO()
 with zipfile.ZipFile(bad,'w') as z:z.writestr('../escape.cbz',comic(3))
