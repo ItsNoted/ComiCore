@@ -581,16 +581,16 @@ button:not(:disabled){cursor:pointer}a[aria-disabled=true]{opacity:.42;pointer-e
 
 /* Waiting transfers share a warmer, distinctly outlined queue panel. */
 .downloads-shell .transfer-table-wrap:has(.transfer-queue-table){
- background:linear-gradient(125deg,#3d291c 0%,#2b211d 39%,#1c1c1d 100%);
- border:1px solid #805230;border-radius:10px;overflow:hidden;
- box-shadow:inset 3px 0 0 #c98242
+ background:radial-gradient(ellipse at 85% 0%,#67402675 0%,transparent 65%),linear-gradient(145deg,#36271f 0%,#29211e 48%,#1d1d1f 100%);
+ border:1px solid #98633b;border-radius:10px;overflow:hidden;
+ box-shadow:0 4px 14px #100b0826
 }
 .downloads-shell .transfer-queue-table thead{background:#422d20;color:#edc6a0}
 @media(max-width:720px){
- .downloads-shell .transfer-table-wrap:has(.transfer-queue-table){border:1px solid #805230;border-radius:10px;overflow:hidden}
+ .downloads-shell .transfer-table-wrap:has(.transfer-queue-table){border:1px solid #98633b;border-radius:10px;overflow:hidden}
  .downloads-shell .transfer-queue-table.transfer-compact tbody{gap:0}
  .downloads-shell .transfer-queue-table.transfer-compact tr{
-  background:transparent;border:0!important;border-radius:0;padding:10px 12px 10px 14px!important
+  background:transparent;border:0!important;border-radius:0;padding:10px 12px!important
  }
  .downloads-shell .transfer-queue-table.transfer-compact tr+tr{border-top:1px solid #e8ab6b22!important}
  .downloads-shell .transfer-queue-table .transfer-badge.queued,
