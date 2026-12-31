@@ -1097,3 +1097,170 @@ with patch.object(cv,'cache_get',side_effect=lambda kind,key:entries if (kind,ke
   assert bundle_import.target_for(m,f.replace(month,'January'),[],gold,parent+f) is None
   assert bundle_import.target_for(m,f.replace('Vol.2007','Vol.2008'),[],gold,parent+f) is None
 print('PASS: independently confirmed alternate edition, volume/date format and conflicting metadata rejection.')
+
+# A fully cataloged joint-publisher run and independently numbered parts.
+with sqlite3.connect(gcd_local.INDEX) as c:
+ c.execute("INSERT INTO series VALUES(47001,'Fixture Crossover','DC; Dark Horse','dcdarkhorse','fixturecrossover',1994,0,0,4)")
+ for n,cover,sale in [(1,'1994-12-00','1994-10-13'),(2,'1995-01-00','1994-11-17'),(3,'1995-02-00','1994-12-15'),(4,'1995-03-00','1995-01-19')]:
+  c.execute("INSERT INTO issue VALUES(?,47001,?,?,?,0,'')",(470010+n,str(n),cover,sale))
+joint={'title':'Fixture Crossover','canonical_title':'Fixture Crossover','series':'Fixture Crossover (1994)','publisher':'DC; Dark Horse','year':1994,'end_year':1995,'numbers':['1','2','3','4'],'issue_segments':{str(n):'gcd:47001' for n in range(1,5)},'issue_totals':{str(n):4 for n in range(1,5)},'issue_years':{'1':'1994','2':'1994','3':'1994','4':'1995'},'issue_year_options':{'1':['1994'],'2':['1994','1995'],'3':['1994','1995'],'4':['1995']}}
+for n in range(1,4):
+ name=f'Fixture Crossover {n:03d} (1994).cbz';member='Fixture Crossover 001-004 (1994)/'+name
+ m={'series':'Fixture Crossover','publisher':'DC Comics','issue_number':str(n),'issue_title':f'Part {n} of 4','year':'1993' if n==1 else '1994','month':'12' if n==1 else '1'}
+ t=bundle_import.target_for(m,name,[],joint,member)
+ assert t and t['number']==str(n) and bundle_import.verified_original_publisher(m,t['publisher'],t['series'],t['number'],t['year']),t
+ for bad in ({**m,'publisher':'Other'},{**m,'issue_number':'9'},{**m,'year':'1990'},{**m,'issue_title':'Part 9 of 4'}):
+  assert not bundle_import.target_for(bad,name,[],joint,member),bad
+ if n==1:assert not bundle_import.target_for({**m,'month':'11'},name,[],joint,member)
+print('PASS: joint publisher, full numbered parts, independently cataloged dates, contradictory metadata rejected.')
+
+# Independently reviewed bonus archive must not fill a missing expected issue.
+with sqlite3.connect(gcd_local.INDEX) as c:
+ c.execute("INSERT INTO series VALUES(47002,'Fixture Graphic Novel','Marvel','marvel','fixturegraphicnovel',1982,0,0,11)")
+ c.execute("INSERT INTO issue VALUES(470021,47002,'11','1984-10-00','1984-06-28',0,'Fixture Mini')")
+bonus_run={'title':'Fixture Mini','canonical_title':'Fixture Mini','series':'Fixture Mini (1984)','publisher':'Marvel','year':1984,'end_year':1985,'numbers':['1','2'],'issue_segments':{'1':'gcd:47003','2':'gcd:47003'},'issue_totals':{'1':2,'2':2},'issue_years':{'1':'1984','2':'1985'},'issue_year_options':{'1':['1984'],'2':['1985']}}
+bonus_name='Fixture Mini (1984).cbz'
+img=io.BytesIO();Image.new('RGB',(80,120),'blue').save(img,'JPEG')
+raw=io.BytesIO()
+with zipfile.ZipFile(raw,'w') as z:z.writestr('page.jpg',img.getvalue())
+payload=raw.getvalue();digest=hashlib.sha256(payload).hexdigest()
+proof={'filename':bonus_name,'title':'Fixture Graphic Novel','publisher':'Marvel','parent_title':'Fixture Mini','parent_series_id':47003,'series_id':47002,'issue_id':470021,'number':'11','year':'1984'}
+evidence=server.DB.parent/'verified-bundle-identities.json'
+evidence.write_text(json.dumps({digest:proof}))
+staged=downloads.OUT/'verified-bonus-fixture.cbz';staged.write_bytes(payload)
+with patch.object(server,'register_new_series',return_value={'publisher':'Marvel','series':'Fixture Graphic Novel (1982)'}):
+ t=server.verified_archive_identity(staged,{},bonus_name,bonus_run)
+ assert t and t['number']=='11' and t['verified_cross_series_bonus'],t
+ assert server.verified_archive_identity(staged,{'issue_number':'1'},bonus_name,bonus_run) is None
+ assert server.verified_archive_identity(staged,{},bonus_name,{**bonus_run,'issue_segments':{'1':'gcd:8888'}}) is None
+ zdata=io.BytesIO()
+ with zipfile.ZipFile(zdata,'w') as z:
+  z.writestr(bonus_name,payload)
+  z.writestr('Fixture Mini 02 (1985).cbz',payload)
+ zdata.seek(0);seen=[]
+ with zipfile.ZipFile(zdata) as z:
+  result=bundle_import.import_zip(z,downloads.OUT,server.db,lambda *a:{},lambda p,t:seen.append(t['number']),lambda p:None,preferred=bonus_run,identity_resolver=server.verified_archive_identity)
+ assert set(seen)=={'2','11'} and result.get('missing_expected')==['1'],(result,seen)
+ staged.write_bytes(payload+b'changed')
+ assert server.verified_archive_identity(staged,{},bonus_name,bonus_run) is None
+staged.unlink();evidence.unlink()
+print('PASS: hash-bound cross-series bonus routed independently; missing advertised issue remains missing.')
+
+# A printed indicia may prove a catalog gap or inaccurate date, but only
+# local reviewed digest evidence with exact catalog segment and snapshot.
+with sqlite3.connect(gcd_local.INDEX) as c:
+ c.execute("INSERT INTO series VALUES(47004,'Fixture Printed Date','Image','image','fixtureprinteddate',2005,0,0,2)")
+ c.execute("INSERT INTO issue VALUES(470041,47004,'1','','',0,'')")
+ c.execute("INSERT INTO issue VALUES(470042,47004,'2','2005-09-00','',0,'')")
+run={'title':'Fixture Printed Date','canonical_title':'Fixture Printed Date','series':'Fixture Printed Date (2005)','publisher':'Image','numbers':['1','2'],'year':2005,'end_year':2006,'source_verified':True,'source_page':'https://getcomics.org/other-comics/fixture-printed-date/','source_only':False,'issue_segments':{'1':'gcd:47004','2':'gcd:47004'},'issue_totals':{'1':2,'2':2},'issue_year_options':{'1':[],'2':['2005']},'issue_years':{'2':'2005'}}
+name='Fixture Printed Date 01 [2005] (Fixture-DCP).cbz'
+parent='Fixture Printed Date 01-02 (2005-2006)/'
+assert bundle_import.target_for({},name,[],run,parent+name)['number']=='1'
+assert not bundle_import.target_for({},name.replace('01 [2005]','02 [2006]'),[],run,parent+name.replace('01 [2005]','02 [2006]'))
+assert not bundle_import.target_for({'issue_number':'2'},name,[],run,parent+name)
+assert not bundle_import.target_for({},name,[],{**run,'source_verified':False},parent+name)
+evidence=server.DB.parent/'verified-bundle-identities.json'
+p=downloads.OUT/'printed-date-fixture.cbz';p.write_bytes(comic(1));digest=hashlib.sha256(p.read_bytes()).hexdigest()
+for num,year,date,prior,issue in [('1','2005','2005-08','',470041),('2','2006','2006-04','2005-09-00',470042)]:
+ f=f'Fixture Printed Date {num} ({year}).cbz'
+ proof={'filename':f,'title':'Fixture Printed Date','publisher':'Image','series_id':47004,'issue_id':issue,'number':num,'year':year,'printed_date':date,'catalog_key_date':prior,'catalog_on_sale_date':''}
+ evidence.write_text(json.dumps({digest:proof}))
+ t=server.verified_archive_identity(p,{},f,run)
+ assert t and t['number']==num and t['year']==year,t
+ assert not server.verified_archive_identity(p,{'month':'12'},f,run)
+ assert not server.verified_archive_identity(p,{},f,{**run,'end_year':2004})
+ assert not server.verified_archive_identity(p,{},f,{**run,'issue_segments':{num:'gcd:999'}})
+ evidence.write_text(json.dumps({digest:{**proof,'catalog_key_date':'1990-01-00'}}))
+ assert not server.verified_archive_identity(p,{},f,run)
+p.unlink();evidence.unlink()
+print('PASS: complete-run bracketed dates and digest-bound printed date corrections for missing or erroneous catalog dates.')
+
+# Vintage ordinal and imprint tags and undated publisher/page-count scans
+# require exact complete catalog identity and matching parent range.
+with sqlite3.connect(gcd_local.INDEX) as c:
+ c.execute("INSERT INTO series VALUES(200001,'Fixture Vintage','Marvel','marvel','fixturevintage',1949,0,0,2)")
+ c.execute("INSERT INTO series VALUES(200002,'Fixture Vintage','Marvel','marvel','fixturevintage',1953,0,0,2)")
+ for sid,yr in [(200001,1949),(200002,1953)]:
+  for n in (1,2):c.execute("INSERT INTO issue VALUES(?,?,?,?,'',0,'')",(sid*10+n,sid,str(n),f'{yr}-10-00'))
+ c.execute("INSERT INTO series VALUES(200003,'Fixture Color','Malibu','malibu','fixturecolor',1991,0,0,2)")
+ for n in (1,2):c.execute("INSERT INTO issue VALUES(?,200003,?,'1991-10-00','',0,'')",(2000030+n,str(n)))
+def legacy_run(title,year,pub,id):
+ return {'title':title,'canonical_title':title,'series':f'{title} ({year})','publisher':pub,'year':year,'end_year':year,'numbers':['1','2'],'issue_year_options':{'1':[str(year)],'2':[str(year)]},'issue_years':{'1':str(year),'2':str(year)},'issue_segments':{'1':f'gcd:{id}','2':f'gcd:{id}'},'issue_totals':{'1':2,'2':2}}
+pv=legacy_run('Fixture Vintage',1953,'Marvel',200002)
+n='Fixture Vintage (2nd series) 001 (Atlas.1953) (c2c).cbz';parent='Fixture Vintage (2nd series) 001-002 (Atlas 1953)/'
+assert bundle_import.target_for({},n,[],pv,parent+n)
+assert not bundle_import.target_for({},n.replace('2nd','1st'),[],pv,parent.replace('2nd','1st')+n)
+assert not bundle_import.target_for({},n.replace('1953','1954'),[],pv,parent+n)
+assert not bundle_import.target_for({'publisher':'DC Comics'},n,[],pv,parent+n)
+pc=legacy_run('Fixture Color',1991,'Malibu',200003)
+n='Fixture Color 001 Malibu (27 pgs).cbr';parent='Fixture Color 001-002 Malibu/'
+assert bundle_import.target_for({},n,[],pc,parent+n)
+assert not bundle_import.target_for({},n,[],pc,'Fixture Color 001-003 Malibu/'+n)
+assert not bundle_import.target_for({},n.replace('Malibu','Marvel'),[],pc,parent+n)
+assert not bundle_import.target_for({},n,[],{**pc,'source_only':True},parent+n)
+print('PASS legacy ordinal/imprint and page count scans; wrong range, publisher, year and ordinal rejected.')
+# Explicit first-volume pack with final cover year, not arbitrary date shifting.
+with sqlite3.connect(gcd_local.INDEX) as c:
+ c.execute("INSERT INTO series VALUES(200004,'Fixture Volume','DC','dccomics','fixturevolume',1990,0,0,2)")
+ c.execute("INSERT INTO issue VALUES(2000041,200004,'1','1990-11-00','1990-10-01',0,'')")
+ c.execute("INSERT INTO issue VALUES(2000042,200004,'2','1991-01-00','1990-11-01',0,'')")
+ c.execute("INSERT INTO series VALUES(200005,'Fixture Volume Christmas Special','DC','dccomics','fixturevolumechristmasspecial',1991,0,0,1)")
+ c.execute("INSERT INTO issue VALUES(2000051,200005,'1','1992-02-00','1991-12-01',0,'')")
+ c.execute('ALTER TABLE issue ADD COLUMN volume TEXT')
+ c.execute("UPDATE issue SET volume='1' WHERE series_id=200004")
+vitem={'title':'Fixture Volume Vol. 1 #1 – 2 (1991)','year':1991,'kind':'bundle','publisher':'DC Comics','page':'https://getcomics.org/dc/fixture-volume-1-2-1991/'}
+vplan=server.previous_year_numbered_volume(vitem)
+assert vplan and vplan['value']['gcd_id']==200004 and vplan['spec']['year']==1990
+assert not server.previous_year_numbered_volume({**vitem,'title':'Fixture Volume #1 – 2 (1991)'})
+assert not server.previous_year_numbered_volume({**vitem,'title':'Fixture Volume Vol. 1 #1 – 3 (1991)'})
+pr={**vplan['spec'],'publisher':'DC Comics','series':'Fixture Volume (1990)'}
+special={'series':'Fixture Volume Christmas Special','issue_number':'1','year':'1991','publisher':'DC Comics'}
+assert server.catalog_special_bonus(special,'Fixture Volume Christmas Special (1992).cbr',pr)[0]['id']==200005
+assert not server.catalog_special_bonus({**special,'publisher':'Marvel'},'Fixture Volume Christmas Special (1992).cbr',pr)
+assert not server.catalog_special_bonus({**special,'year':'1990'},'Fixture Volume Christmas Special (1992).cbr',pr)
+print('PASS exact previous-year complete first volume and independent special; contradictory dates and publishers rejected.')
+# Partial ongoing volume starts earlier than the listing's issue release year.
+with sqlite3.connect(gcd_local.INDEX) as c:
+ c.execute("INSERT INTO series VALUES(200006,'Fixture Ongoing','DC','dccomics','fixtureongoing',2023,0,1,4)")
+ for n in range(1,5):
+  year=2023 if n<3 else 2025
+  c.execute("INSERT INTO issue(id,series_id,number,key_date,on_sale_date,on_sale_uncertain,title) VALUES(?,?,?,?,?,0,'')",(2000060+n,200006,str(n),f'{year}-08-01',f'{year}-07-01'))
+partial={'title':'Fixture Ongoing #3 – 4 (2025)','year':2025,'kind':'bundle','publisher':'DC Comics','page':'https://getcomics.org/dc/fixture-ongoing-3-4-2025/'}
+plan=server.bundle_plan(partial)
+assert plan and plan['value']['gcd_id']==200006 and plan['value']['start_year']==2023 and server.bundle_metadata_ready(plan)
+assert not server.bundle_plan({**partial,'title':'Fixture Ongoing #2 – 4 (2025)'})
+cvv={'id':200007,'name':'Fixture Digital','start_year':'2023','publisher':{'name':'Marvel'},'count_of_issues':4}
+i={'title':'Fixture Digital #3 – 4 (2025)','year':2025,'kind':'bundle','publisher':'Marvel','page':'https://getcomics.org/marvel/fixture-digital-3-4-2025/'}
+cvissues=[{'id':30,'issue_number':'3','volume':{'id':200007},'cover_date':'2025-08-01'},{'id':40,'issue_number':'4','volume':{'id':200007}}]
+oldsearch=server.comicvine.volume_search;oldget=server.comicvine.cache_get
+server.comicvine.volume_search=lambda title,pub=None,cached_only=False: [cvv] if server.comicvine.title_key(title)==server.comicvine.title_key(cvv['name']) else []
+server.comicvine.cache_get=lambda kind,key:cvissues if kind=='series-issues' and key=='200007' else oldget(kind,key)
+try:
+ spec=source_releases.bundle_range(i)
+ p=server.cached_cv_bundle_catalog(spec,'Marvel'); assert p and p[0]['catalog_number_verified'] and p[0]['issue_year_options']['4']==[]
+ assert not server.cached_cv_bundle_catalog(spec,'DC Comics')
+ cvissues[1]['cover_date']='2024-01-01'
+ assert not server.cached_cv_bundle_catalog(spec,'Marvel')
+ cvissues[1].pop('cover_date');cvissues[0].pop('cover_date')
+ assert not server.cached_cv_bundle_catalog(spec,'Marvel')
+finally:
+ server.comicvine.volume_search=oldsearch;server.comicvine.cache_get=oldget
+print('PASS partial catalog release date versus volume start; missing dates require known numbered identity, conflicting dates rejected.')
+# Numeric Comic Vine volume ID and exact numbered story arc distinguish a
+# series-start year scan label from a later issue's verified release year.
+pref={'title':'Fixture Digital','canonical_title':'Fixture Digital','series':'Fixture Digital (2023)','publisher':'Marvel','year':2026,'end_year':2026,'numbers':['22','23'],'issue_year_options':{'22':['2026'],'23':['2026']},'issue_years':{'22':'2026','23':'2026'},'issue_segments':{'22':200008,'23':200008},'issue_totals':{'22':24,'23':24},'catalog_number_verified':True}
+meta={'series':'Fixture Digital','issue_number':'23','volume':'200008','year':'2023','publisher':'Marvel','issue_title':'Fixture Story Part 5: Alternate subtitle'}
+issues=[{'id':230,'issue_number':'23','volume':{'id':200008,'name':'Fixture Digital'},'name':'Fixture Story Part 5: Catalog subtitle','cover_date':'2026-04-19','store_date':'2026-04-10'}]
+oldget=server.comicvine.cache_get
+server.comicvine.cache_get=lambda kind,key:issues if kind=='series-issues' and key=='200008' else oldget(kind,key)
+name='Fixture Digital 023 (2023) (digital).cbz'
+try:
+ result=bundle_import.target_for(meta,name,[],pref);assert result and result['year']=='2026',result
+ for bad in ({'volume':'200009'},{'publisher':'DC Comics'},{'issue_number':'22'},{'year':'2024'},{'month':'4'},{'issue_title':'Fixture Story Part 4: Alternate subtitle'},{'issue_title':'Unrelated Part 5: Alternate subtitle'}):
+  assert not bundle_import.target_for({**meta,**bad},name,[],pref),bad
+ assert not bundle_import.target_for(meta,name.replace('023','022'),[],pref)
+ assert not bundle_import.target_for(meta,name,[],{**pref,'source_only':True})
+ issues[0]['store_date']='2025-04-10'
+ assert not bundle_import.target_for(meta,name,[],pref)
+finally:server.comicvine.cache_get=oldget
+print('PASS exact numeric CV volume and numbered arc correct mislabeled volume-start year; conflicts held.')

@@ -263,10 +263,40 @@ def verified_alternate_edition(meta,publisher,series,num,year):
         return len(r)==1 and title_key(r[0]['name'])=='freakierthannormal' and comicvine.publisher(r[0]['publisher'])=='antarcticpress' and r[0]['year']==2024 and comicvine.number(r[0]['number'])=='4' and '2024-08-07' in (r[0]['key_date'],r[0]['on_sale_date'])
     except (sqlite3.Error,OSError,ValueError,TypeError):return False
 
+def verified_joint_publisher(meta,publisher,series,num,year):
+    """Validate a limited run with one embedded co-publisher and exact part evidence."""
+    parts={comicvine.publisher(p.strip()) for p in str(publisher).split(';')}
+    title,start=comicvine.clean_series(series)
+    if (len(parts)<2 or comicvine.publisher(meta.get('publisher')) not in parts or
+        title_key(meta.get('series'))!=title_key(title) or comicvine.number(meta.get('issue_number'))!=num or
+        not start or not num or not num.isdigit() or not year.isdigit()):return False
+    part=re.fullmatch(r'Part\s+(\d+)\s+of\s+(\d+)',str(meta.get('issue_title') or ''),re.I)
+    if not part or comicvine.number(part[1])!=num:return False
+    try:
+        with gcd_local.conn() as c:
+            volumes=c.execute('SELECT id,publisher,issue_count FROM series WHERE normalized=? AND year=? AND year_uncertain=0 AND current=0',(title_key(title),start)).fetchall()
+            volumes=[v for v in volumes if {comicvine.publisher(p.strip()) for p in v['publisher'].split(';')}==parts and v['issue_count']==int(part[2])]
+            if len(volumes)!=1:return False
+            rows=c.execute('SELECT number,key_date,on_sale_date FROM issue WHERE series_id=?',(volumes[0]['id'],)).fetchall()
+            if {n for _,n,_ in gcd_local.catalog_number_rows(rows)}!={str(i) for i in range(1,int(part[2])+1)}:return False
+            matches=[r for r,n,_ in gcd_local.catalog_number_rows(rows) if n==num]
+            if len(matches)!=1:return False
+            q=matches[0];dates={str(q[k] or '')[:4] for k in ('key_date','on_sale_date')}
+            if year not in dates:return False
+            embedded=str(meta.get('year') or '')
+            if embedded==year:return True
+            # Only issue one of a dated complete run may have a previous-year
+            # scan typo, with matching catalog cover month and release year.
+            return (num=='1' and year==str(start) and embedded==str(start-1)
+                and str(q['key_date'] or '').startswith(year+'-')
+                and str(meta.get('month') or '').zfill(2)==str(q['key_date'])[5:7]
+                and str(q['on_sale_date'] or '')[:4]==year)
+    except (sqlite3.Error,OSError,ValueError,TypeError):return False
+
 def verified_original_publisher(meta,publisher,series,num,year):
     """Exact catalog-confirmed original publisher despite mislabeled digital ComicInfo.
     Scope this exception to the title/volume whose printed covers and catalog agree."""
-    if verified_alternate_edition(meta,publisher,series,num,year):return True
+    if verified_alternate_edition(meta,publisher,series,num,year) or verified_joint_publisher(meta,publisher,series,num,year):return True
     if (comicvine.publisher(publisher)!='archangelstudios' or
         title_key(series)!='theredstarswordoflies' or not str(series).endswith('(2006)') or
         comicvine.publisher(meta.get('publisher')) not in {'marvel','crossgen'} or
@@ -281,11 +311,85 @@ def verified_original_publisher(meta,publisher,series,num,year):
             return {n for _,n,_ in gcd_local.catalog_number_rows(issues)}=={'1','2','3'}
     except (sqlite3.Error,OSError,TypeError,ValueError):return False
 
+def catalog_legacy_member(stem, preferred, member_path):
+    """Exact full catalog run, independently matching archive parent and scan label."""
+    if not preferred or preferred.get('source_only') or not member_path:return stem
+    nums=set(preferred.get('numbers',[]));segments=preferred.get('issue_segments') or {}
+    if not nums or nums!={str(i) for i in range(1,len(nums)+1)} or len({segments.get(n) for n in nums})!=1 or any((preferred.get('issue_totals') or {}).get(n)!=len(nums) for n in nums):return stem
+    segment=next(iter({segments.get(n) for n in nums}))
+    if not str(segment).startswith('gcd:'):return stem
+    canonical=preferred.get('canonical_title') or preferred['title'];keys=bundle_keys(preferred)
+    parent=pathlib.PurePosixPath(member_path).parent.name
+    # A catalog-confirmed swapped crossover title: never generalize word order.
+    if (comicvine.publisher(preferred['publisher'])=='darkhorsecomics' and preferred['year']==1996 and title_key(canonical)=='tarzanjohncarterwarlordsofmars' and segment=='gcd:5622'):
+        m=re.fullmatch(r'John Carter - Tarzan Warlords of Mars \(0*(\d+) of 0*(\d+)\)',stem,re.I)
+        if m and re.fullmatch(r'John Carter - Tarzan Warlords of Mars 0*1-0*4',parent,re.I) and int(m[2])==len(nums):
+            n=comicvine.number(m[1]);actual=(preferred.get('issue_years') or {}).get(n)
+            if n in nums and actual:return f'{canonical} {n} ({actual})'
+    # Exact title, publisher and page-count annotation, tied to full parent range.
+    m=re.fullmatch(r'(.+?)\s+0*(\d+)\s+([A-Za-z][A-Za-z .&-]{0,60})\s*\([1-9]\d{0,3}\s+pgs?\)',stem,re.I)
+    q=re.fullmatch(r'(.+?)\s+0*(\d+)-0*(\d+)\s+([A-Za-z][A-Za-z .&-]{0,60})',parent,re.I)
+    if m and q and title_key(m[1]) in keys and title_key(q[1]) in keys and int(q[2])==1 and int(q[3])==len(nums) and same_scan_publisher(m[3],preferred['publisher']) and same_scan_publisher(q[4],preferred['publisher']):
+        n=comicvine.number(m[2]);actual=(preferred.get('issue_years') or {}).get(n)
+        if n in nums and actual and actual in ((preferred.get('issue_year_options') or {}).get(n) or []):return f'{canonical} {n} ({actual})'
+    # Historical Marvel imprints and explicitly numbered series runs.
+    m=re.fullmatch(r'(.+?)\s*\((\d+)(?:st|nd|rd|th) series\)\s+0*(\d+)\s*\((Atlas|Timely)[ .]+((?:18|19|20)\d{2})\)((?:\s*\([^()]{1,100}\))*)',stem,re.I)
+    q=re.fullmatch(r'(.+?)\s*\((\d+)(?:st|nd|rd|th) series\)\s+0*(\d+)-0*(\d+)\s*\((Atlas|Timely)[ .]+((?:18|19|20)\d{2})(?:-((?:18|19|20)\d{2}))?\)',parent,re.I)
+    if m and q and comicvine.publisher(preferred['publisher'])=='marvel' and title_key(m[1]) in keys and title_key(q[1]) in keys and m[2]==q[2] and int(q[3])==1 and int(q[4])==len(nums) and m[4].casefold()==q[5].casefold() and int(q[6])==preferred['year'] and int(q[7] or q[6])==preferred['end_year']:
+        n=comicvine.number(m[3]);y=m[5];imprint=m[4].casefold()
+        if (imprint=='timely' and 1939<=int(y)<=1950 or imprint=='atlas' and 1951<=int(y)<=1957) and n in nums and y in ((preferred.get('issue_year_options') or {}).get(n) or []):
+            try:
+                with gcd_local.conn() as c:
+                    rows=c.execute('SELECT id,year FROM series WHERE normalized=? AND publisher_key=? AND year_uncertain=0 ORDER BY year,id',(comicvine.norm(canonical),'marvel')).fetchall()
+                ordinal=int(m[2])-1
+                if 0<=ordinal<len(rows) and 'gcd:'+str(rows[ordinal]['id'])==segment and rows[ordinal]['year']==preferred['year']:return f'{canonical} {n} ({y})'
+            except (OSError,ValueError,sqlite3.Error,TypeError):pass
+    return stem
+
+def catalog_volume_start_label(meta,name,preferred,keys):
+    """Correct a series-start-year tag only with exact cached CV identity.
+    The embedded numeric volume, issue, publisher, series, and story title
+    (or exact numbered story arc) must independently agree with the catalog.
+    No correction for source-only, missing/ambiguous dates, or dated XML.
+    """
+    if not preferred or preferred.get('source_only') or not preferred.get('catalog_number_verified'):return None
+    n=comicvine.number(meta.get('issue_number'));old=str(meta.get('year') or '')
+    if not n or n not in preferred['numbers'] or meta.get('month') or meta.get('day') or not old.isdigit():return None
+    volume=(preferred.get('issue_segments') or {}).get(n)
+    if not isinstance(volume,int) or str(meta.get('volume') or '')!=str(volume):return None
+    canonical=(preferred.get('issue_years') or {}).get(n);opts=(preferred.get('issue_year_options') or {}).get(n)
+    if not canonical or opts!=[canonical] or not preferred['year']<=int(canonical)<=preferred['end_year'] or int(old)>=int(canonical):return None
+    route=(preferred.get('issue_targets') or {}).get(n) or preferred
+    if comicvine.clean_series(route['series'])[1]!=int(old) or not meta.get('publisher') or comicvine.publisher(meta['publisher'])!=comicvine.publisher(route['publisher']) or not meta.get('series') or title_key(meta['series']) not in keys:return None
+    fn=re.fullmatch(r'(.+?)\s+(?:#|Issue\s+)?0*(\d+(?:\.\d+)?)\s*(?:\(of\s+\d+\)\s*)?\(((?:18|19|20)\d{2})\)((?:\s*\([^()]*\))*)',pathlib.PurePosixPath(name).stem,re.I)
+    if not fn or title_key(fn[1]) not in keys or comicvine.number(fn[2])!=n or fn[3]!=old:return None
+    if any(y!=old for y in re.findall(r'(?<!\d)(?:18|19|20)\d{2}(?!\d)',fn[4])):return None
+    try:
+        entries=comicvine.cache_get('series-issues',str(volume)) or []
+        matches=[i for i in entries if (i.get('volume') or {}).get('id')==volume and comicvine.number(i.get('issue_number'))==n]
+        if len(matches)!=1:return None
+        i=matches[0]
+        if title_key((i.get('volume') or {}).get('name')) not in keys:return None
+        dates={d[:4] for k in ('store_date','cover_date') if (d:=gcd_local.valid_date(i.get(k)))}
+        if dates!={canonical}:return None
+        a=str(meta.get('issue_title') or '').strip();b=str(i.get('name') or '').strip()
+        if not a or not b:return None
+        # Providers may use a different subtitle for the same exact
+        # numbered story arc; a shared broad series name is insufficient.
+        if comicvine.norm(a)!=comicvine.norm(b):
+            pat=r'(.+?)\s*,?\s+Part\s+(\d+)\s*:\s*\S'
+            aa=re.match(pat,a,re.I);bb=re.match(pat,b,re.I)
+            if not aa or not bb or comicvine.norm(aa[1])!=comicvine.norm(bb[1]) or aa[2]!=bb[2]:return None
+        return {'publisher':route['publisher'],'series':route['series'],'number':n,'year':canonical,'verified_bundle_titles':sorted(keys),**({'source_verified':True,'source_page':preferred['source_page']} if preferred.get('source_verified') else {})}
+    except (ValueError,TypeError,KeyError,OSError,sqlite3.Error):return None
+
 def target_for(meta,name,series_rows,preferred=None,member_path=None):
     title=meta.get('series'); num=comicvine.number(meta.get('issue_number')); year=str(meta.get('year') or '');pub=meta.get('publisher');filename_year=None
     # The preflight has verified both the advertised and canonical title.
     # Compare exact aliases only, never arbitrary shared prefixes.
     keys=bundle_keys(preferred) if preferred else set()
+    corrected=catalog_volume_start_label(meta,name,preferred,keys)
+    if corrected:return corrected
     def same_title(a,b):
         ka,kb=title_key(a),title_key(b)
         return ka==kb or bool(preferred and ka in keys and kb in keys)
@@ -388,6 +492,26 @@ def target_for(meta,name,series_rows,preferred=None,member_path=None):
     # never strip arbitrary title text or conflicting year evidence.
     filename_stem=pathlib.PurePosixPath(name).stem
     if preferred:
+        # Numbered legacy scan with a bracketed year and scanner tag.
+        # Only normalize within a dated, complete catalog run; leave
+        # contradictory issue dates and unknown partial bundles untouched.
+        bracketed=re.fullmatch(r'(.+?)\s+(?:#|Issue\s+)?0*(\d+)\s*\[((?:18|19|20)\d{2})\](?:\s*\([A-Za-z0-9 ._-]{1,80}\))?',filename_stem,re.I)
+        if bracketed and not preferred.get('source_only') and preferred.get('source_verified') and member_context(member_path,preferred,require_dates=True) and title_key(bracketed[1]) in keys:
+            n=comicvine.number(bracketed[2]);opts=(preferred.get('issue_year_options') or {}).get(n) or []
+            if (n in preferred['numbers'] and str((preferred.get('issue_segments') or {}).get(n,'')).startswith('gcd:')
+                and preferred['year']<=int(bracketed[3])<=preferred['end_year'] and (not opts or bracketed[3] in opts)
+                and (not title or same_title(title,bracketed[1])) and (not num or num==n) and (not year or year==bracketed[3])):
+                filename_stem=f'{bracketed[1]} {n} ({bracketed[3]})'
+        # Co-published limited runs: exact complete parent, numbered scan,
+        # independent ComicInfo part label and unique local catalog edition.
+        joint=re.fullmatch(r'(.+?)\s+(?:#|Issue\s+)?0*(\d+)\s*\(((?:18|19|20)\d{2})\)',filename_stem,re.I)
+        if joint and not preferred.get('source_only') and title_key(joint[1]) in keys and member_context(member_path,preferred,require_dates=True):
+            n=comicvine.number(joint[2]);route=(preferred.get('issue_targets') or {}).get(n) or preferred
+            actual=(preferred.get('issue_years') or {}).get(n)
+            if (n in preferred['numbers'] and actual==joint[3] and actual in ((preferred.get('issue_year_options') or {}).get(n) or [])
+                and str((preferred.get('issue_segments') or {}).get(n,'')).startswith('gcd:')
+                and verified_joint_publisher(meta,route['publisher'],route['series'],n,actual)):
+                return {'publisher':route['publisher'],'series':route['series'],'number':n,'year':actual,'verified_bundle_titles':sorted(keys)}
         # Match a catalog-confirmed alternate edition without altering the
         # file's embedded original publication metadata.
         digital=re.fullmatch(r'(.+?)\s+(?:#|Issue\s+)?0*(\d+)\s*\(((?:18|19|20)\d{2})\)\s*\(digital\)(?:\s*\([^()]{1,80}\))?',filename_stem,re.I)
@@ -471,6 +595,7 @@ def target_for(meta,name,series_rows,preferred=None,member_path=None):
                 n=comicvine.number(m_album[2]);e=editions.get(n)
                 if e and n in preferred['numbers'] and title_key(m_album[3])==e[0] and (not m_album[4] or m_album[4]==e[1]) and e[1] in ((preferred.get('issue_year_options') or {}).get(n) or []):
                     filename_stem=f'{m_album[1]} {n} ({e[1]})'
+        filename_stem=catalog_legacy_member(filename_stem,preferred,member_path)
         filename_stem=catalog_scan_label(filename_stem,preferred,member_path)
         filename_stem=vintage_scan_stem(filename_stem,preferred,member_path)
         bracketdate=re.fullmatch(r'(.+?)\s+(?:#|Issue\s+)?0*(\d+(?:\.\d+)?)\s*\[((?:18|19|20)\d{2})\]((?:\s*\([^)]*\))*)',filename_stem,re.I)
@@ -934,7 +1059,8 @@ def import_zip(z,stage_dir,db,metadata,filing,validate,preferred=None,quality=No
             key=key_for(t) if t else None
             state='ignored' if key in successful else 'unmatched'
             add(name,state,'Cover-only extra; full issue filed or already owned' if state=='ignored' else 'Cover-only extra without a verified full issue')
-        if collection_extras:
+        missing_expected=[]
+        if collection_extras or any(t.get('verified_cross_series_bonus') for c in entries if (t:=c.get('target'))):
             expected=set()
             for n in preferred['numbers']:
                 route=(preferred.get('issue_targets') or {}).get(n) or preferred
@@ -949,9 +1075,12 @@ def import_zip(z,stage_dir,db,metadata,filing,validate,preferred=None,quality=No
                         if ident and ident[3]==n and (not options or not ident[4] or str(ident[4]) in options):
                             successful.add((pub,ser,n));break
             complete=expected<=successful
+            if not complete and any(t.get('verified_cross_series_bonus') for c in entries if (t:=c.get('target'))):
+                missing_expected=[n for _,_,n in sorted(expected-successful)]
+                add('Advertised bundle','ignored','Source did not contain the expected issue(s): '+', '.join(missing_expected))
             for name in collection_extras:
                 add(name,'ignored' if complete else 'unmatched','Redundant collected edition; all numbered issues accounted for' if complete else 'Collected edition retained; numbered run is incomplete')
-        return {'counts':dict(counts),'items':results}
+        return {'counts':dict(counts),'items':results,**({'missing_expected':missing_expected} if missing_expected else {})}
     finally:
         for path in paths:path.unlink(missing_ok=True)
 

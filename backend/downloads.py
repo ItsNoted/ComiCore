@@ -1,5 +1,6 @@
 """User-initiated HTTPS comic downloads. No scraping, credential use or automatic downloads."""
 import pathlib, urllib.parse, socket, ipaddress, ssl, http.client, time, threading, queue, json, os, uuid, re, shutil, zipfile
+import release_notifications
 BASE=pathlib.Path(__file__).resolve().parent
 DATA=BASE/'data'; OUT=DATA/'downloads'; OUT.mkdir(mode=0o700,parents=True,exist_ok=True)
 HISTORY=DATA/'downloads.json'
@@ -32,6 +33,26 @@ def blocked_bundle_pages():
 
 def bundle_is_blocked(page):
     with LOCK:return bundle_key(page) in BLOCKED
+
+def processed_bundle_pages():
+    """Exact successfully processed archive sources, independent of issue coverage.
+    A source that omits an advertised issue or includes a verified predecessor
+    must not be downloaded repeatedly. Keep library issue counts truthful.
+    Clear-history is presentation only; failed/unfiled jobs never qualify.
+    """
+    with LOCK:
+        result=set()
+        for j in JOBS.values():
+            t=j.get('target') or {}
+            if t.get('kind')!='bundle' or j.get('status')!='complete' or not j.get('filed'):continue
+            counts=(j.get('bundle_result') or {}).get('counts') or {}
+            if counts.get('unmatched') or counts.get('invalid') or not (counts.get('imported',0) or counts.get('duplicate',0)):continue
+            page=bundle_key(t.get('release_page'))
+            if page:result.add(page)
+        return sorted(result)
+
+def bundle_is_processed(page):
+    return bundle_key(page) in processed_bundle_pages()
 
 def persist_bundle_blocks():
     temp=BUNDLE_BLOCKLIST.with_suffix('.tmp')
@@ -128,6 +149,7 @@ def enqueue(url,filename,auto_format=False,target=None,origin="manual"):
     if (OUT/filename).exists():raise ValueError('That filename already exists')
     with LOCK:
         if target and target.get('kind')=='bundle' and bundle_is_blocked(target.get('release_page')):raise ValueError('Bundle source is blocklisted after a confirmed link failure.')
+        if target and target.get('kind')=='bundle' and bundle_is_processed(target.get('release_page')):raise ValueError('This exact bundle source has already been processed.')
         if sum(j['status'] in ACTIVE for j in JOBS.values())>=QUEUE_CAPACITY:raise ValueError('Download queue is full')
         if any(j['filename']==filename and j['status'] in ACTIVE for j in JOBS.values()):raise ValueError('File already queued')
         if target and any(j.get('target') and all(j['target'].get(k)==target.get(k) for k in ('publisher','series','number')) and (j['status'] in ACTIVE or (j['status']=='complete' and not j.get('filed'))) for j in JOBS.values()):raise ValueError('Issue already queued or held for filing')
@@ -307,47 +329,45 @@ def worker():
 def automatic_notification_due(j,now):
     return j.get('origin')=='automatic' and j.get('status')=='complete' and j.get('filed') is True and j.get('ntfy_status')=='pending' and j.get('ntfy_next',0)<=now
 
-def ntfy_destination():
-    # Deployers must explicitly configure their own notification destination.
-    url=os.environ.get('COMICORE_NTFY_URL','').strip()
-    topic=os.environ.get('COMICORE_NTFY_TOPIC','').strip()
-    if not url or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',topic):return None
-    try:
-        parsed=urllib.parse.urlsplit(url)
-        if parsed.scheme!='https' or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ('','/') or parsed.port not in (None,443):return None
-        return parsed.hostname,topic
-    except ValueError:return None
-
-def send_automatic_notification(j):
-    destination=ntfy_destination()
-    if destination is None:return False
-    host,topic=destination
+def send_automatic_notification(j,destination):
     target=j.get('target') or {}
     text=f"{target.get('series') or j.get('filename')} #{target.get('number') or '?'}"
+    # The owner-designated ntfy topic; never include local paths, credentials or download URLs.
     body=(text+" filed successfully.").encode('utf-8')
-    c=http.client.HTTPSConnection(host,timeout=8)
+    u=urllib.parse.urlsplit(destination['server'])
+    connection=http.client.HTTPSConnection if u.scheme=='https' else http.client.HTTPConnection
+    c=connection(u.hostname,port=u.port,timeout=8)
     try:
-        c.request('POST','/'+topic,body=body,headers={'Title':'Comicore: automatic download','Content-Type':'text/plain; charset=utf-8','Tags':'books','Priority':'default'})
+        c.request('POST',u.path.rstrip('/')+'/'+destination['topic'],body=body,headers={'Title':'Comicore: automatic download','Content-Type':'text/plain; charset=utf-8','Tags':'books','Priority':'default'})
         r=c.getresponse();r.read(2048)
         if not 200<=r.status<300:raise OSError('ntfy HTTP '+str(r.status))
-        return True
     finally:c.close()
+
+def automatic_notification_pass():
+    with LOCK:
+        pending=[dict(j) for j in JOBS.values() if automatic_notification_due(j,time.time())]
+    for j in pending:
+        # Read the persisted preference immediately before each send. Never
+        # replay previously suppressed completions if the setting is enabled.
+        destination=release_notifications.automatic_download_destination(j.get('finished'))
+        if not destination:
+            with LOCK:
+                JOBS[j['id']].update(ntfy_status='suppressed')
+                persist()
+            continue
+        try:
+            send_automatic_notification(j,destination)
+            with LOCK:
+                JOBS[j['id']].update(ntfy_status='sent',ntfy_sent=time.time())
+                persist()
+        except (OSError,http.client.HTTPException):
+            with LOCK:
+                JOBS[j['id']].update(ntfy_next=time.time()+300)
+                persist()
 
 def notification_worker():
     while True:
-        try:
-            with LOCK:
-                pending=[dict(j) for j in JOBS.values() if automatic_notification_due(j,time.time())]
-            for j in pending:
-                try:
-                    sent=send_automatic_notification(j)
-                    with LOCK:
-                        JOBS[j['id']].update(ntfy_status='sent' if sent else 'suppressed',**({'ntfy_sent':time.time()} if sent else {}))
-                        persist()
-                except (OSError,http.client.HTTPException):
-                    with LOCK:
-                        JOBS[j['id']].update(ntfy_next=time.time()+300)
-                        persist()
+        try:automatic_notification_pass()
         except Exception:
             # A notification problem must never stop the download worker.
             pass

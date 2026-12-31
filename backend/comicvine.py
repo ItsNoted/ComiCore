@@ -78,6 +78,8 @@ def discovery_request(fn):
     return wrapped
 
 def request_key():
+    explicit=getattr(REQUEST_CONTEXT,'key_test_scope',None)
+    if explicit:return (BACKUP_KEY,'discovery') if explicit=='discovery' else (KEY,'primary')
     discover=getattr(REQUEST_CONTEXT,'discovery',False) or threading.current_thread().name in DISCOVERY_WORKERS
     if discover and BACKUP_KEY.is_file() and os.environ.get('COMICS_TEST_MANUAL_ONLY')!='1':return BACKUP_KEY,'discovery'
     return KEY,'primary'

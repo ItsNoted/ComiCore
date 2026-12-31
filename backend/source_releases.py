@@ -79,7 +79,7 @@ def refresh():
     with tempfile.NamedTemporaryFile('w',dir=CACHE.parent,delete=False,encoding='utf8') as f:
         json.dump(result,f,ensure_ascii=False);f.flush();os.fsync(f.fileno());name=f.name
     os.replace(name,CACHE)
-    try:release_notifications.observe(d,result)
+    try:release_notifications.observe(d,result,eligible_bundles=[i['page'].rstrip('/') for i in result['extras'] if small_bundle(i)],confirmed_bundles=[p.rstrip('/') for p,v in bundle_status().items() if v=='matched'])
     except (OSError,ValueError,sqlite3.Error):logging.exception("Release notification recording deferred")
     return result
 
@@ -260,6 +260,9 @@ def check_bundle(item):
     with check_conn() as c:
         c.execute('CREATE TABLE IF NOT EXISTS bundle_links(page TEXT PRIMARY KEY,state TEXT NOT NULL,expires INTEGER NOT NULL)')
         c.execute('INSERT OR REPLACE INTO bundle_links VALUES (?,?,?)',(item['page'],state,int(time.time())+ttl))
+    if state=='matched' and small_bundle(item):
+        try:release_notifications.confirm_bundle(item['page'])
+        except (OSError,sqlite3.Error):logging.exception('Release notification recording deferred')
     return state
 RECENT_BUNDLE_SCAN=CACHE.parent/'recent-bundle-scan.json'
 RECENT_BUNDLE_DISPLAY=50
@@ -277,6 +280,15 @@ def recent_bundle_items():
     candidates=read().get('extras',[])+[r['item'] for r in read_search().values()]
     unique={i['page']:i for i in candidates if small_bundle(i) and state.get(i['page'])=='matched' and i.get('listed',0)>time.time()-RECENT_BUNDLE_AGE}
     return sorted(unique.values(),key=lambda i:(i['listed'],i['page']),reverse=True)[:RECENT_BUNDLE_MAX]
+def metadata_bundle_items():
+    # Keep aging search hits eligible for metadata enrichment, even if
+    # their original listing falls outside the empty-query trending window.
+    matched=bundle_status();now=time.time()
+    search=[r['item'] for r in read_search().values() if r.get('at',0)>now-86400 and small_bundle(r.get('item',{})) and matched.get(r['item']['page'])=='matched']
+    search=sorted(search,key=lambda i:(i.get('listed',0),i['page']),reverse=True)[:100]
+    out={i['page']:i for i in recent_bundle_items()+search}
+    return list(out.values())
+
 def recent_bundle_step():
     # Never run on a page request. Advance one metadata feed page at a time,
     # wait between calls, and preserve progress across restarts.

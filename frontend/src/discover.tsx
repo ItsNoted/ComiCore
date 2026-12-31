@@ -6,19 +6,22 @@ import './discover.css';
 import {NzbPanel,useNzbEnabled} from './nzb';
 import {localizeProviderMessages} from './provider-time.mjs';
 const kindOf=x=>x?.kind||'issue';const kindLabel=x=>kindOf(x)==='bundle'?'Bundle':kindOf(x)==='collection'?'Collection':'Issue';
+const matchesSearch=(x,term,kind,pub,view,transfers,submitting,blocked)=> (kind==='all'||kindOf(x)===kind)&&(!pub||x.publisher===pub)&&(view==='all'||(term.length>=3&&kindOf(x)==='issue'?x.issue_owned!==true:!x.local)||activeTransfer(transfers[x.page])||submitting[x.page])&&(kindOf(x)!=='bundle'||!blocked.includes(String(x.page||'').replace(/\/+$/,'')))&&(!term||term.toLowerCase().split(/\s+/).every(t=>[x.title,x.publisher,'#'+x.number,String(x.year),...(x.tags||[])].join(' ').toLowerCase().includes(t)));
 const activeTransfer=j=>!!j&&['queued','downloading','filing','lookup_queued','finding','paused','pausing'].includes(j.status);
 const heldTransfer=j=>j?.status==='complete'&&!j.filed;
 const transferPercent=j=>j?.total>0?Math.min(100,Math.round(100*(j.received||0)/j.total)):null;
 const cardTransferLabel=j=>j?.status==='downloading'?'Downloading'+(transferPercent(j)!==null?' '+transferPercent(j)+'%':''):j?.status==='filing'?'Filing…':j?.status==='queued'?'Queued':j?.status==='paused'?'Paused':j?.status==='pausing'?'Pausing…':j?.status==='lookup_queued'||j?.status==='finding'?'Checking…':heldTransfer(j)?'Unfiled':j?.status==='failed'?'Failed':j?.status==='cancelled'?'Canceled':'';
 const date=(v)=>new Date(v*1000).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'});
 async function request(path,body?,signal?){const r=await fetch(path,body===undefined?{signal,cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=localizeProviderMessages(await r.json());if(!r.ok)throw Error(d.error||'Request failed');return d}
-function Poster({item}){const [bad,B]=useState(false);useEffect(()=>B(false),[item.cover]);return <Box className="discover-poster-image"><AspectRatio ratio={2/3}>{item.cover&&!bad?<Image src={item.cover} alt={item.title+(kindOf(item)==='issue'?' #'+item.number:'')+' cover'} loading="lazy" referrerPolicy="no-referrer" fit="cover" onLoad={e=>{const im=e.currentTarget;im.dataset.wide=String(im.naturalWidth>im.naturalHeight*1.15)}} onError={()=>B(true)}/>:<Box className="discover-placeholder"><ImageOff size={30} strokeWidth={1.4}/><Text size="xs" c="dimmed">Cover unavailable</Text></Box>}</AspectRatio><Badge className="discover-issue" color={kindOf(item)==='bundle'?'blue':kindOf(item)==='collection'?'violet':'dark'} variant="filled" size="sm">{kindOf(item)==='issue'?'#'+item.number:kindLabel(item)}</Badge>{item.local&&<Badge className="discover-owned" color="teal" size="sm">In library</Badge>}</Box>}
-function GetComicsDiscover({goSeries,goRead}){
+function Poster({item}){const [bad,B]=useState(false);useEffect(()=>B(false),[item.cover]);return <Box className="discover-poster-image"><AspectRatio ratio={2/3}>{item.cover&&!bad?<Image src={item.cover} alt={item.title+(kindOf(item)==='issue'?' #'+item.number:'')+' cover'} loading="lazy" referrerPolicy="no-referrer" fit="cover" onLoad={e=>{const im=e.currentTarget;im.dataset.wide=String(im.naturalWidth>im.naturalHeight*1.15)}} onError={()=>B(true)}/>:<Box className="discover-placeholder"><ImageOff size={30} strokeWidth={1.4}/><Text size="xs" c="dimmed">Cover unavailable</Text></Box>}</AspectRatio><Badge className="discover-issue" color={kindOf(item)==='bundle'?'blue':kindOf(item)==='collection'?'violet':'dark'} variant="filled" size="sm">{kindOf(item)==='issue'?'#'+item.number:kindLabel(item)}</Badge>{item.local&&<Badge className="discover-owned" color={kindOf(item)==='issue'&&item.issue_owned===false?'gray':'teal'} size="sm">{kindOf(item)==='issue'&&item.issue_owned===false?'Series in library':'In library'}</Badge>}</Box>}
+function GetComicsDiscover({goSeries,goRead,intent}){
  const [data,D]=useState(null),[err,E]=useState(''),[query,Q]=useState(''),[pub,P]=useState(null),[view,V]=useState('missing'),[sort,S]=useState('newest'),[page,Page]=useState(1),[selected,SelectItem]=useState(null),[working,Working]=useState(''),[message,Message]=useState('');
  useEffect(()=>{const c=new AbortController();let gone=false,busy=false;async function load(){if(gone||busy||document.hidden)return;busy=true;try{const x=await request('/api/source-releases',undefined,c.signal);if(!gone){D(x);E('')}}catch(e){if(!gone&&e.name!=='AbortError')E(e.message)}finally{busy=false}}load();const t=setInterval(load,60000);return()=>{gone=true;c.abort();clearInterval(t)}},[]);
  const [kind,K]=useState('all'),[remote,Remote]=useState({q:'',items:[],next_page:null,pending_bundles:0}),[searching,Searching]=useState(false),[searchMessage,SearchMessage]=useState('');
  const [transfers,Transfers]=useState({}),[viewer,Viewer]=useState(null),[submitting,Submitting]=useState({}),[cardMessage,CardMessage]=useState({});
  const [blocked,Blocked]=useState([]);
+ useEffect(()=>{if(!intent)return;const c=new AbortController();Q('');P(null);V('all');K('all');S('newest');Page(1);SelectItem(null);Message('');request('/api/source-releases',undefined,c.signal).then(fresh=>{D(fresh);if(intent.page){const exact=[...(fresh.items||[]),...(fresh.extras||[])].find(i=>i.page===intent.page);if(exact)SelectItem(exact);else E('This release is no longer in Discover.')}}).catch(e=>{if(e.name!=='AbortError')E(e.message)});return()=>c.abort()},[intent]);
+
  const [addError,AddError]=useState(null),[addToast,AddToast]=useState(null);
  const [adding,Adding]=useState({}),[cardAddErrors,CardAddErrors]=useState({});
  const addPending=useRef(new Set()),addErrorRef=useRef(null);
@@ -28,13 +31,39 @@ function GetComicsDiscover({goSeries,goRead}){
  const pending=useRef(new Set());
  const term=query.trim();
  useEffect(()=>{if(kind!=='bundle'||term)return;const c=new AbortController();let busy=false;const t=setInterval(async()=>{if(busy||document.hidden)return;busy=true;try{D(await request('/api/source-releases',undefined,c.signal))}catch{}finally{busy=false}},15000);return()=>{c.abort();clearInterval(t)}},[kind,term]);
- useEffect(()=>{const c=new AbortController();let gone=false;Remote({q:term,items:[],next_page:null,pending_bundles:0});SearchMessage('');Searching(false);if(term.length<3)return()=>c.abort();Searching(true);const timer=setTimeout(()=>{request('/api/source-releases/search?q='+encodeURIComponent(term),undefined,c.signal).then(r=>{if(!gone){Remote({q:term,items:r.items||[],next_page:r.next_page||null,pending_bundles:r.pending_bundles||0});SearchMessage(r.message||'')}}).catch(e=>{if(!gone&&e.name!=='AbortError')SearchMessage(e.message)}).finally(()=>{if(!gone)Searching(false)})},900);return()=>{gone=true;clearTimeout(timer);c.abort()}},[term,kind]);
- async function moreSearch(){const next=remote.next_page;if(!next||searching)return;const q=term;Searching(true);try{const r=await request('/api/source-releases/search?q='+encodeURIComponent(q)+'&start='+next);Remote(old=>old.q===q?{q,items:[...old.items,...(r.items||[])],next_page:r.next_page||null}:old);SearchMessage(r.message||'')}catch(e){SearchMessage(e.message)}finally{Searching(false)}}
+ useEffect(()=>{
+  const c=new AbortController();let gone=false;
+  Remote({q:term,items:[],next_page:null,pending_bundles:0});SearchMessage('');Searching(false);
+  if(term.length<3)return()=>c.abort();
+  Searching(true);
+  const timer=setTimeout(async()=>{
+   const merged=new Map();let next=1,pendingBundles=0;
+   try{
+    // The source limits each request and serializes provider calls. Continue
+    // only when filtering leaves fewer than a page of usable results, for
+    // at most two additional windows. Keep the manual cursor for deep search.
+    for(let i=0;i<3&&next&&!gone;i++){
+     const cursor=next;
+     const r=await request('/api/source-releases/search?q='+encodeURIComponent(term)+(cursor===1?'':'&start='+cursor),undefined,c.signal);
+     if(gone)return;
+     for(const x of r.items||[])merged.set(x.page,x);
+     pendingBundles+=r.pending_bundles||0;
+     next=r.next_page&&r.next_page>cursor?r.next_page:null;
+     SearchMessage(r.message||'');
+     Remote({q:term,items:[...merged.values()],next_page:next,pending_bundles:pendingBundles});
+     if(r.state==='temporary'||[...merged.values()].filter(x=>matchesSearch(x,term,kind,pub,view,transfers,submitting,blocked)).length>=24)break;
+    }
+   }catch(e){if(!gone&&e.name!=='AbortError')SearchMessage(e.message)}
+   finally{if(!gone)Searching(false)}
+  },900);
+  return()=>{gone=true;clearTimeout(timer);c.abort()}
+ },[term,kind,view,pub]);
+ async function moreSearch(){const next=remote.next_page;if(!next||searching)return;const q=term;Searching(true);try{const r=await request('/api/source-releases/search?q='+encodeURIComponent(q)+'&start='+next);Remote(old=>old.q===q?{q,items:[...old.items,...(r.items||[])],next_page:r.next_page||null,pending_bundles:(old.pending_bundles||0)+(r.pending_bundles||0)}:old);SearchMessage(r.message||'')}catch(e){SearchMessage(e.message)}finally{Searching(false)}}
  useEffect(()=>{if(!remote.pending_bundles||remote.q!==term||term.length<3)return;const c=new AbortController();const t=setInterval(()=>{request('/api/source-releases/search?q='+encodeURIComponent(term),undefined,c.signal).then(r=>Remote(old=>old.q===term?{...old,items:[...new Map([...old.items,...(r.items||[])].map(i=>[i.page,i])).values()],pending_bundles:r.pending_bundles||0}:old)).catch(()=>{})},15000);return()=>{c.abort();clearInterval(t)}},[remote.pending_bundles,remote.q,term]);
  const local=[...(data?.items||[]).filter(x=>/^\d+(?:\.\d+)?$/.test(String(x.number))),...(data?.extras||[]).filter(x=>kindOf(x)==='bundle')];
  const merged=new Map((remote.q===term?remote.items:[]).map(x=>[x.page,x]));for(const x of local){const r=merged.get(x.page);merged.set(x.page,{...r,...x,cover:x.cover||r?.cover||null})}const all=[...merged.values()].filter(x=>kindOf(x)!=='bundle'||!blocked.includes(blockKey(x.page)));
  const pubs=[...new Set(all.map(x=>x.publisher).filter(Boolean))].sort();
- const items=useMemo(()=>{let filtered=all.filter(x=>(kind==='all'||kindOf(x)===kind)&&(!pub||x.publisher===pub)&&(view==='all'||!x.local||activeTransfer(transfers[x.page])||submitting[x.page])&&(!term||term.toLowerCase().split(/\s+/).every(t=>[x.title,x.publisher,'#'+x.number,String(x.year),...(x.tags||[])].join(' ').toLowerCase().includes(t))));if(kind==='bundle'&&!term)filtered=filtered.sort((a,b)=>compareDiscover(a,b,'newest')).slice(0,50);return filtered.sort((a,b)=>compareDiscover(a,b,sort))},[data,remote,pub,view,query,sort,kind,transfers,submitting,blocked]);
+ const items=useMemo(()=>{let filtered=all.filter(x=>matchesSearch(x,term,kind,pub,view,transfers,submitting,blocked));if(kind==='bundle'&&!term)filtered=filtered.sort((a,b)=>compareDiscover(a,b,'newest')).slice(0,50);return filtered.sort((a,b)=>compareDiscover(a,b,sort))},[data,remote,pub,view,query,sort,kind,transfers,submitting,blocked]);
  const visiblePageSize=kind==='bundle'&&!term?30:24;
  const current=items.slice((page-1)*visiblePageSize,page*visiblePageSize);
  useEffect(()=>{if(!selected?.page)return;const fresh=all.find(x=>x.page===selected.page);if(fresh)SelectItem(old=>old?.page===fresh.page?{...old,...fresh}:old)},[data,remote,selected?.page]);
@@ -187,8 +216,10 @@ function GetComicsDiscover({goSeries,goRead}){
    <TextInput className="discover-search" aria-label="Search releases" placeholder="Search GetComics" value={query} onChange={e=>Q(e.currentTarget.value)} leftSection={<Search size={17}/>} rightSection={searching?<Loader size="xs" color="gold"/>:null}/>
    <Select className="discover-select" placeholder="All publishers" aria-label="Publisher" searchable clearable value={pub} data={pubs} onChange={P}/>
    <Select className="discover-sort" aria-label="Sort releases" value={sort} onChange={v=>S(v||'newest')} allowDeselect={false} data={[{label:'Newest first',value:'newest'},{label:'Oldest first',value:'oldest'},{label:'Title A–Z',value:'title'}]}/>
-   <SegmentedControl value={view} onChange={V} data={[{label:'All releases',value:'all'},{label:'Not in library',value:'missing'}]} size="sm"/>
-   <Select size="sm" aria-label="Release type" allowDeselect={false} value={kind} onChange={v=>K(v||'all')} data={[{label:'All types',value:'all'},{label:'Single issues',value:'issue'},{label:'Bundles',value:'bundle'}]}/>
+   <Group className="discover-view-type-row" gap="xs" wrap="nowrap" align="center">
+    <SegmentedControl value={view} onChange={V} data={[{label:'All releases',value:'all'},{label:'Not in library',value:'missing'}]} size="sm"/>
+    <Select className="discover-type" size="sm" aria-label="Release type" allowDeselect={false} value={kind} onChange={v=>K(v||'all')} data={[{label:'All types',value:'all'},{label:'Single issues',value:'issue'},{label:'Bundles',value:'bundle'}]}/>
+   </Group>
   </Group>
   {data?.updated>0&&<Group justify="space-between" mb="md" gap="xs"><Text size="xs" c="dimmed">{searching?'Searching GetComics…':term.length>=3?'GetComics search results':'GetComics · '+(data.preview?'Cached feed ':'Updated ')+date(data.updated)}</Text></Group>}{searchMessage&&<Text size="xs" c="dimmed" mb="sm">{searchMessage}</Text>}{remote.pending_bundles>0&&kind!=='issue'&&<Text size="xs" c="dimmed" mb="sm">Checking bundle direct links…</Text>}
   {err&&<Alert color="red" mb="md">{err}</Alert>}
@@ -206,7 +237,7 @@ function GetComicsDiscover({goSeries,goRead}){
  </main>
 }
 
-export function Discover({goSeries,goRead}){
- const enabled=useNzbEnabled(),[source,S]=useState('getcomics');
- return <>{enabled&&<Group justify="flex-end" px="md" pt="sm"><SegmentedControl size="xs" color="orange" value={source} onChange={S} data={[{label:'GetComics',value:'getcomics'},{label:'NZB',value:'nzb'}]}/></Group>}{source==='nzb'&&enabled?<main className="library-shell discover-shell"><Title order={1} className="discover-heading" mb="md">Discover</Title><NzbPanel/></main>:<GetComicsDiscover goSeries={goSeries} goRead={goRead}/>}</>
+export function Discover({goSeries,goRead,intent}){
+ const enabled=useNzbEnabled(),[source,S]=useState('getcomics');useEffect(()=>{if(intent)S('getcomics')},[intent]);
+ return <>{enabled&&<Group justify="flex-end" px="md" pt="sm"><SegmentedControl size="xs" color="orange" value={source} onChange={S} data={[{label:'GetComics',value:'getcomics'},{label:'NZB',value:'nzb'}]}/></Group>}{source==='nzb'&&enabled?<main className="library-shell discover-shell"><Title order={1} className="discover-heading" mb="md">Discover</Title><NzbPanel/></main>:<GetComicsDiscover goSeries={goSeries} goRead={goRead} intent={intent}/>}</>
 }

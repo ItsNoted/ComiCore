@@ -29,3 +29,16 @@
 .discover-add-toast{position:fixed;z-index:1000;left:50%;top:50%;transform:translate(-50%,-50%);max-width:calc(100vw - 32px);pointer-events:none}
 .discover-add-toast .mantine-Notification-root{width:max-content;max-width:100%;padding:12px 18px 12px 12px}
 .discover-add-toast .mantine-Notification-title{margin:0;font-size:14px;white-space:nowrap}
+
+.discover-view-type-row{min-width:0;flex-shrink:0}
+.discover-view-type-row .discover-type{width:137px;min-width:0}
+@media(max-width:767px){
+ .discover-toolbar .discover-view-type-row{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:7px;flex:1 1 100%;width:100%}
+ .discover-toolbar .discover-view-type-row .mantine-SegmentedControl-root,.discover-toolbar .discover-view-type-row .discover-type{width:100%;min-width:0;max-width:none}
+ .discover-view-type-row .mantine-SegmentedControl-label{font-size:12px;padding-inline:6px;white-space:nowrap}
+ .discover-view-type-row .discover-type input{font-size:12px;padding-inline-start:9px;padding-inline-end:24px;text-overflow:ellipsis}
+}
+@media(max-width:355px){
+ .discover-view-type-row .mantine-SegmentedControl-label{font-size:11px;padding-inline:4px}
+ .discover-view-type-row .discover-type input{font-size:11px}
+}

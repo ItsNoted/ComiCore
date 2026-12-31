@@ -67,7 +67,8 @@ def action(handler,path,d):
             salt=secrets.token_hex(16);p.update(salt=salt,password_hash=password_hash(pw,salt));save(p);SESSIONS.clear();create_session(handler)
         return handler.j(status(handler)|{'authenticated':True})
     if path=='/api/setup/key':
-        if not ENABLED:return handler.j({'error':'Enable authentication before changing API keys.'},403)
+        # The HTTP handler already enforces the configured private network, same origin and JSON.
+        # Password-protected installations additionally require their authenticated session.
         key=d.get('key','');scope=d.get('scope','primary')
         if scope not in ('primary','discovery'):return handler.j({'error':'Invalid API key role.'},422)
         path_key=comicvine.BACKUP_KEY if scope=='discovery' else comicvine.KEY
@@ -76,11 +77,18 @@ def action(handler,path,d):
             fd,name=tempfile.mkstemp(dir=DATA,prefix='.cv-key-')
             with os.fdopen(fd,'w') as f:f.write(key.strip());f.flush();os.fsync(f.fileno())
             os.replace(name,path_key)
+            # A replaced credential must not inherit the old key's auth failure.
+            # Preserve the shared provider cooldown and rolling request budget.
+            with comicvine.connection() as c:
+                c.execute("DELETE FROM cached WHERE kind='provider' AND key IN (?,?)",('auth-'+scope,'connected-'+scope))
+            comicvine.LAST_SUCCESS_RECORD.pop(scope,None)
         try:
-            @comicvine.discovery_request
-            def test_discovery():return comicvine.request('volumes',{'limit':1,'field_list':'id'})
-            if scope=='discovery':test_discovery()
-            else:comicvine.request('volumes',{'limit':1,'field_list':'id'})
+            # Test the exact saved key even when background Discover is disabled.
+            # This is one normal paced request under the aggregate allowance.
+            previous=getattr(comicvine.REQUEST_CONTEXT,'key_test_scope',None)
+            comicvine.REQUEST_CONTEXT.key_test_scope=scope
+            try:comicvine.request('volumes',{'limit':1,'field_list':'id'})
+            finally:comicvine.REQUEST_CONTEXT.key_test_scope=previous
             return handler.j({'configured':True,'connected':True})
         except comicvine.Temporary:
             return handler.j({'configured':True,'connected':False,'message':'Key saved. Comic Vine did not confirm the connection. You can retry later.'})
