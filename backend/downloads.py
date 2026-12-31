@@ -307,16 +307,30 @@ def worker():
 def automatic_notification_due(j,now):
     return j.get('origin')=='automatic' and j.get('status')=='complete' and j.get('filed') is True and j.get('ntfy_status')=='pending' and j.get('ntfy_next',0)<=now
 
+def ntfy_destination():
+    # Deployers must explicitly configure their own notification destination.
+    url=os.environ.get('COMICORE_NTFY_URL','').strip()
+    topic=os.environ.get('COMICORE_NTFY_TOPIC','').strip()
+    if not url or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',topic):return None
+    try:
+        parsed=urllib.parse.urlsplit(url)
+        if parsed.scheme!='https' or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ('','/') or parsed.port not in (None,443):return None
+        return parsed.hostname,topic
+    except ValueError:return None
+
 def send_automatic_notification(j):
+    destination=ntfy_destination()
+    if destination is None:return False
+    host,topic=destination
     target=j.get('target') or {}
     text=f"{target.get('series') or j.get('filename')} #{target.get('number') or '?'}"
-    # The owner-designated ntfy topic; never include local paths, credentials or download URLs.
     body=(text+" filed successfully.").encode('utf-8')
-    c=http.client.HTTPSConnection('push.urls.lol',timeout=8)
+    c=http.client.HTTPSConnection(host,timeout=8)
     try:
-        c.request('POST','/Alerts',body=body,headers={'Title':'Comicore: automatic download','Content-Type':'text/plain; charset=utf-8','Tags':'books','Priority':'default'})
+        c.request('POST','/'+topic,body=body,headers={'Title':'Comicore: automatic download','Content-Type':'text/plain; charset=utf-8','Tags':'books','Priority':'default'})
         r=c.getresponse();r.read(2048)
         if not 200<=r.status<300:raise OSError('ntfy HTTP '+str(r.status))
+        return True
     finally:c.close()
 
 def notification_worker():
@@ -326,9 +340,9 @@ def notification_worker():
                 pending=[dict(j) for j in JOBS.values() if automatic_notification_due(j,time.time())]
             for j in pending:
                 try:
-                    send_automatic_notification(j)
+                    sent=send_automatic_notification(j)
                     with LOCK:
-                        JOBS[j['id']].update(ntfy_status='sent',ntfy_sent=time.time())
+                        JOBS[j['id']].update(ntfy_status='sent' if sent else 'suppressed',**({'ntfy_sent':time.time()} if sent else {}))
                         persist()
                 except (OSError,http.client.HTTPException):
                     with LOCK:
