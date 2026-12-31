@@ -22,6 +22,9 @@ RUN mkdir -p /app/data /comics /etc/caddy
 COPY backend/ ./
 COPY docker/7z-comic-wrapper.sh /usr/local/bin/7z
 COPY docker/start.py /usr/local/bin/comicore-start.py
+COPY docker/gcd_seed.py /usr/local/bin/comicore_gcd_seed.py
+COPY metadata/gcd/parts/ /opt/comicore/gcd/parts/
+COPY metadata/gcd/README.md /usr/share/licenses/comicore/GCD.md
 COPY docker/Caddyfile /etc/caddy/Caddyfile
 COPY --from=proxy /usr/bin/caddy /usr/local/bin/caddy
 COPY --from=rar_decoder /build/unrar/unrar /usr/local/bin/unrar

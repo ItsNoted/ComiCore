@@ -23,6 +23,10 @@ for i in range(30):
     time.sleep(1)
 else:raise AssertionError('Startup failed')
 assert not json.loads(body)['complete']
+import sqlite3,pathlib
+assert not pathlib.Path('/app/data/comicvine.key').exists()
+with sqlite3.connect('file:/app/data/gcd-local-index.sqlite3?mode=ro',uri=True) as c:
+    assert c.execute('select * from manifest').fetchone()==('2026-12-15',108546,660558)
 assert request('/api/setup/status',host='wrong.example')[0]==403
 assert request('/api/setup/finish',origin='http://wrong.example',data={})[0]==403
 assert request('/api/setup/finish',origin='http://localhost:18872',data={})[0]==200

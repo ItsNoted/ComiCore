@@ -12,7 +12,7 @@ A self-hosted comic library manager with issue discovery, organized collections 
 - Built-in reader for CBZ, CBR and PDF files.
 - Live transfer progress, pause/resume, queue cancellation and automatic filing into publisher and series folders.
 - Collection completion and library health insights.
-- Guided onboarding with optional password protection and Comic Vine metadata.
+- Guided onboarding with optional password protection and Comic Vine metadata; [bundled Grand Comics Database metadata](metadata/gcd/README.md) works without a key.
 
 ## Quick start
 

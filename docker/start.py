@@ -4,6 +4,9 @@ import signal
 import subprocess
 import sys
 import time
+from comicore_gcd_seed import seed_gcd_index
+
+seed_gcd_index()
 
 if os.environ.get("COMICS_LAN") == "172.31.86.0/24" and os.environ.get("COMICS_HOST", "0.0.0.0") == "0.0.0.0":
     os.execvp("python3", ["python3", "server.py"])
