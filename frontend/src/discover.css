@@ -44,3 +44,6 @@
 }
 
 .discover-series-card .discover-add .mantine-Button-section[data-position="left"]{display:none}.discover-series-card .discover-add .mantine-Button-label{white-space:normal;text-align:center;line-height:1.08;text-overflow:clip}
+
+.discover-random-card{background:linear-gradient(115deg,#272322,#201f22)!important;border-color:#65503b!important;border-radius:10px}
+@media(max-width:420px){.discover-count{display:none}}

@@ -638,3 +638,5 @@ button:not(:disabled){cursor:pointer}a[aria-disabled=true]{opacity:.42;pointer-e
 .reader-immersive .page-number input{background:transparent;border:0;color:#fafafa;font-size:13px;width:46px;height:36px;padding:0;text-align:center;font-variant-numeric:tabular-nums;appearance:textfield}
 .reader-immersive .page-number input::-webkit-inner-spin-button,.reader-immersive .page-number input::-webkit-outer-spin-button{appearance:none;margin:0}
 @media(prefers-reduced-motion:reduce){.reader-immersive .reader-overlay{transition:none}}
+
+@media(max-width:750px){.insights-shell .mobile-library-total-heading{display:flex;align-items:flex-end;justify-content:space-between;gap:10px}.insights-shell .mobile-library-storage{text-align:right;min-width:0;padding-bottom:4px}.insights-shell .mobile-library-storage-value{font-size:clamp(19px,5.4vw,28px);color:#f1bc87;white-space:nowrap;letter-spacing:-.035em}}

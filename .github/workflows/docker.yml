@@ -24,7 +24,7 @@ jobs:
       - name: Bundle and library regressions
         run: |
           set -e
-          for test in bundle-regression extra-download-regression bundle-preflight-regression bundle-blocklist-regression discover-search-regression home-coverage-regression home-coverage-complete-regression metadata-refresh-regression bundle-reserve-regression release-notifications-regression automatic-notifications-regression discover-search-ownership-regression discover-inbox-regression discover-owned-alias-regression key-settings-regression processed-bundle-regression history-dismiss-regression publisher-queue-regression single-title-alias-regression bundle-offline-regression discover-series-regression bundled-gcd-regression; do
+          for test in bundle-regression extra-download-regression bundle-preflight-regression bundle-blocklist-regression discover-search-regression home-coverage-regression home-coverage-complete-regression metadata-refresh-regression bundle-reserve-regression release-notifications-regression automatic-notifications-regression discover-search-ownership-regression discover-inbox-regression discover-owned-alias-regression key-settings-regression processed-bundle-regression history-dismiss-regression publisher-queue-regression single-title-alias-regression bundle-offline-regression discover-series-regression bundled-gcd-regression bundle-vintage-regression; do
             docker run --rm -i --network none -e COMICS_MANUAL_ONLY=1 -e COMICS_HOST=127.0.0.1 -e COMICS_LAN=127.0.0.0/8 --entrypoint python3 ghcr.io/itsnoted/comicore:latest - < "tests/$test.py"
           done
           node tests/retry-transfers-regression.mjs

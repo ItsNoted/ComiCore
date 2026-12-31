@@ -2,7 +2,7 @@ import {compareDiscover,pendingMetadata} from './discover-order.mjs';
 import {groupDiscoverSeries,seriesAddLabel} from './discover-series.mjs';
 import React,{useEffect,useMemo,useState,useRef} from 'react';
 import {Card,Image,AspectRatio,Text,Title,Group,Stack,Badge,Button,ActionIcon,TextInput,Select,SegmentedControl,SimpleGrid,Modal,Pagination,Skeleton,Loader,Alert,Tooltip,Box,Divider,Progress,Notification,Portal} from '@mantine/core';
-import {Search,BookOpen,Download,Plus,ArrowUpRight,Library,CalendarDays,ImageOff,Check} from 'lucide-react';
+import {Search,BookOpen,Download,Plus,ArrowUpRight,Library,CalendarDays,ImageOff,Check,Shuffle,X} from 'lucide-react';
 import './discover.css';
 import {NzbPanel,useNzbEnabled} from './nzb';
 import {localizeProviderMessages} from './provider-time.mjs';
@@ -22,6 +22,24 @@ function GetComicsDiscover({goSeries,goRead,intent}){
  const [bundleLookup,BundleLookup]=useState(''),[bundleLookupMessage,BundleLookupMessage]=useState({});
  const [transfers,Transfers]=useState({}),[viewer,Viewer]=useState(null),[submitting,Submitting]=useState({}),[cardMessage,CardMessage]=useState({});
  const [blocked,Blocked]=useState([]);
+ const [randomPick,RandomPick]=useState(null),[randomBusy,RandomBusy]=useState(false),[randomError,RandomError]=useState('');
+ const randomSeen=useRef<number[]>([]);
+ async function shuffleDiscovery(){
+  if(randomBusy)return;
+  RandomBusy(true);RandomError('');
+  try{
+   const r=await request('/api/source-releases/random?exclude='+encodeURIComponent(randomSeen.current.join(',')));
+   RandomPick(r.item||null);
+   if(r.item)randomSeen.current=[...randomSeen.current,r.item.id].slice(-40);
+   else RandomError(r.message||'No new catalog suggestions found.');
+  }catch(e){RandomError(e.message)}finally{RandomBusy(false)}
+ }
+ function searchRandom(){
+  if(!randomPick)return;
+  if(randomPick.release){open(randomPick.release);RandomPick(null);RandomError('');return;}
+  Q(randomPick.title);P(null);V('missing');K('all');S('newest');Page(1);RandomPick(null);RandomError('');
+ }
+
  useEffect(()=>{if(!intent)return;const c=new AbortController();Q('');P(null);V('all');K('all');S('newest');Page(1);SelectItem(null);Message('');request('/api/source-releases',undefined,c.signal).then(fresh=>{D(fresh);if(intent.page){const exact=[...(fresh.items||[]),...(fresh.extras||[])].find(i=>i.page===intent.page);if(exact)SelectItem(exact);else E('This release is no longer in Discover.')}}).catch(e=>{if(e.name!=='AbortError')E(e.message)});return()=>c.abort()},[intent]);
 
  const [addError,AddError]=useState(null),[addToast,AddToast]=useState(null);
@@ -52,7 +70,7 @@ function GetComicsDiscover({goSeries,goRead,intent}){
      pendingBundles+=r.pending_bundles||0;
      for(const x of r.lookup_bundles||[])lookups.set(x.page,x);
      next=r.next_page&&r.next_page>cursor?r.next_page:null;
-     SearchMessage(r.message||'');
+     if(r.message)SearchMessage(r.message);
      Remote({q:term,items:[...merged.values()],next_page:next,pending_bundles:pendingBundles,lookup_bundles:[...lookups.values()]});
      if(r.state==='temporary'||groupDiscoverSeries([...merged.values()].filter(x=>matchesSearch(x,term,kind,pub,view,transfers,submitting,blocked))).length>=24)break;
     }
@@ -224,7 +242,7 @@ function GetComicsDiscover({goSeries,goRead,intent}){
  }
 
  return <main className="library-shell discover-shell">
-  <Group justify="space-between" align="center" mb="lg" wrap="nowrap"><Title order={1} className="discover-heading">Discover</Title><Group gap="xs" wrap="nowrap"><Text size="xs" c="dimmed">{data?(kind==='bundle'&&!term?items.filter(x=>!pendingMetadata(x)).length+' ready · '+items.filter(pendingMetadata).length+' pending':items.length+(kind==='issue'?' series':' releases')):''}</Text></Group></Group>
+  <Group justify="space-between" align="center" mb="lg" wrap="nowrap"><Title order={1} className="discover-heading">Discover</Title><Group gap="xs" wrap="nowrap"><Text className="discover-count" size="xs" c="dimmed">{data?(kind==='bundle'&&!term?items.filter(x=>!pendingMetadata(x)).length+' ready · '+items.filter(pendingMetadata).length+' pending':items.length+(kind==='issue'?' series':' releases')):''}</Text><Button size="compact-sm" variant="light" color="gold" leftSection={<Shuffle size={15}/>} onClick={shuffleDiscovery} loading={randomBusy} aria-label="Shuffle unowned series">Shuffle</Button></Group></Group>
   <Group className="discover-toolbar" gap="sm" mb="lg" wrap="wrap">
    <TextInput className="discover-search" aria-label="Search releases" placeholder="Search GetComics" value={query} onChange={e=>Q(e.currentTarget.value)} leftSection={<Search size={17}/>} rightSection={searching?<Loader size="xs" color="gold"/>:null}/>
    <Select className="discover-select" placeholder="All publishers" aria-label="Publisher" searchable clearable value={pub} data={pubs} onChange={P}/>
@@ -234,6 +252,7 @@ function GetComicsDiscover({goSeries,goRead,intent}){
     <Select className="discover-type" size="sm" aria-label="Release type" allowDeselect={false} value={kind} onChange={v=>K(v||'all')} data={[{label:'All types',value:'all'},{label:'Single issues',value:'issue'},{label:'Bundles',value:'bundle'}]}/>
    </Group>
   </Group>
+  {(randomPick||randomError)&&<Card className="discover-random-card" radius="md" withBorder p="sm" mb="lg"><Group wrap="nowrap" align="flex-start" justify="space-between" gap="sm"><Stack gap={4} style={{minWidth:0,flex:1}}><Group gap={6}><Badge color="gold" variant="light" leftSection={<Shuffle size={12}/>}>Random discovery</Badge><Text size="xs" c="dimmed">{randomPick?.release?'Cached release listing':'Local GCD catalog'}</Text></Group>{randomPick?<><Text fw={750} size="lg" style={{overflowWrap:'anywhere'}}>{randomPick.title}</Text><Text size="sm" c="dimmed">{randomPick.publisher} · {randomPick.start_year||'Year unknown'}{randomPick.end_year&&randomPick.end_year!==randomPick.start_year?'–'+randomPick.end_year:''}{randomPick.issue_count?' · '+randomPick.issue_count+' cataloged issues':''}</Text><Text size="xs" c="dimmed">{randomPick.release?'Not in your library. Direct archive link found; the file server may still refuse access.':'Not in your library. Release availability has not been checked.'}</Text><Button size="xs" color="gold" variant="light" leftSection={<Search size={14}/>} onClick={searchRandom} style={{alignSelf:'flex-start'}} >{randomPick.release?'View release':'Find releases'}</Button></>:<Text c="dimmed" size="sm" role="status">{randomError}</Text>}{randomPick&&randomError&&<Text c="orange.3" size="xs" role="alert">{randomError}</Text>}</Stack><ActionIcon variant="subtle" color="gray" aria-label="Dismiss random suggestion" onClick={()=>{RandomPick(null);RandomError('')}}><X size={16}/></ActionIcon></Group></Card>}
   {data?.updated>0&&<Group justify="space-between" mb="md" gap="xs"><Text size="xs" c="dimmed">{searching?'Searching GetComics…':term.length>=3?'GetComics search results':'GetComics · '+(data.preview?'Cached feed ':'Updated ')+date(data.updated)}</Text></Group>}{searchMessage&&<Text size="xs" c="dimmed" mb="sm">{searchMessage}</Text>}{remote.pending_bundles>0&&kind!=='issue'&&<Text size="xs" c="dimmed" mb="sm">Checking bundle direct links…</Text>}
   {err&&<Alert color="red" mb="md">{err}</Alert>}
   {!data?<SimpleGrid cols={{base:2,xs:3,md:4,lg:5,xl:6}} spacing="md">{Array.from({length:12},(_,i)=><Skeleton key={i} h={240}/>)}</SimpleGrid>:current.length?<SimpleGrid cols={{base:2,xs:3,md:4,lg:5,xl:6}} spacing={{base:'sm',md:'md'}}>{current.map(x=><Card key={x.series_group_key||x.page} padding="xs" radius="md" withBorder className={"discover-poster-card"+(kindOf(x)==='issue'?" discover-series-card":"")}>

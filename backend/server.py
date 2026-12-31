@@ -263,10 +263,40 @@ def cached_cv_bundle_catalog(spec,pub):
         matches.append((enriched,[seg],issues))
     return matches[0] if len(matches)==1 else None
 
+def exact_multi_title_plan(spec,pub):
+    # Explicit multi-title consecutive runs only. Every named closed volume
+    # must be unique and contribute a disjoint, completely cataloged range.
+    names=re.split(r'\s+\+\s+',spec['title'])
+    if not pub or len(names)<2 or len(names)>8:return None
+    wanted=set(spec['numbers']);covered=set();segments=[];issues={};actual={};labels={}
+    try:
+        with gcd_local.conn() as c:
+            for name in names:
+                vs=c.execute('SELECT * FROM series WHERE normalized=? AND publisher_key=? AND year BETWEEN ? AND ? AND year_uncertain=0 AND current=0',(comicvine.norm(name),gcd_local.publisher(pub),spec['year'],spec['end_year'])).fetchall()
+                if len(vs)!=1:return None
+                v=vs[0];dates={};years={}
+                for r,n,_ in gcd_local.catalog_number_rows(c.execute('SELECT number,key_date,on_sale_date FROM issue WHERE series_id=?',(v['id'],)).fetchall()):
+                    if not n or n in dates:return None
+                    options={str(r[k] or '')[:4] for k in ('key_date','on_sale_date') if re.match(r'^(?:18|19|20)\d{2}',str(r[k] or ''))}
+                    options={y for y in options if spec['year']<=int(y)<=spec['end_year']}
+                    cover=str(r['key_date'] or '')[:4]
+                    if not options or cover not in options:return None
+                    dates[n]=options;years[n]=cover
+                nums=set(dates)
+                if not nums or len(nums)!=v['issue_count'] or nums!=set(spec['numbers'][len(covered):len(covered)+len(nums)]) or nums&covered:return None
+                covered|=nums;issues.update(dates);actual.update(years);labels.update({n:v['name'] for n in nums})
+                value={'id':'gcd:'+str(v['id']),'gcd_id':v['id'],'title':v['name'],'publisher':v['publisher'],'start_year':v['year'],'release':'','cover':'','count':int(v['issue_count']),'volume':None}
+                segments.append({'value':value,'numbers':sorted(nums,key=int)})
+    except (sqlite3.Error,OSError,ValueError,TypeError):return None
+    if covered!=wanted:return None
+    enriched={**spec,'multi_title':True,'canonical_title':spec['title'],'issue_series_titles':labels,'issue_year_options':{n:sorted(ys) for n,ys in issues.items()},'issue_years':actual,'issue_segments':{n:seg['value']['id'] for seg in segments for n in seg['numbers']},'issue_totals':{n:seg['value']['count'] for seg in segments for n in seg['numbers']}}
+    return bundle_owned_plan(enriched,segments,issues)
+
 def bundle_plan(item):
     spec=source_releases.bundle_range(item)
     if not spec:return None
     pub=item.get('publisher') or ''
+    if ' + ' in spec['title']:return exact_multi_title_plan(spec,pub)
     title,_=comicvine.clean_series(spec['title']);year=spec['year']
     # GCD 85470 documents Papercutz as this NBM series' imprint; only
     # normalize this exact historical title, never all Papercutz releases.
@@ -564,6 +594,11 @@ def source_bundle_fallback(item,catalog=None,states=None,records=None):
     record=records.get(page)
     if record:
         run=enrich_copublished_run(record['run']);nums=set(run['numbers'])
+        if run.get('source_only') and catalog and catalog['spec'].get('multi_title') and set(catalog['spec']['numbers'])==nums and catalog['spec']['title']==run['title']:
+            with db() as c:
+                occupied=c.execute('SELECT 1 FROM comics WHERE publisher=? AND series=? LIMIT 1',(record['publisher'],record['series'])).fetchone()
+            if not occupied:return {**catalog,'spec':{**catalog['spec'],'source_verified':True,'source_page':page,'source_only':False},'corrected_source_record':run}
+
         if run.get('source_only') and catalog and bundle_metadata_ready(catalog) and len(catalog.get('segments',[]))==1:
             v=catalog['value'];spec=catalog['spec']
             if (v.get('gcd_id') and comicvine.title_key(v['title']) in bundle_import.bundle_keys(run)
@@ -843,9 +878,14 @@ def mark_discover_issue_ownership(items,folders_by_page):
         number=comicvine.number(item.get('number'))
         item['issue_owned']=bool(number and any(number in owned.get(folder,()) for folder in folders_by_page.get(item['page'],())))
 
+RANDOM_FEED_SNAPSHOT=(0,None)
 def source_feed(raw=None):
+    global RANDOM_FEED_SNAPSHOT
     token=DISCOVER_FOLDER_INDEX.set(None)
-    try:return _source_feed(raw)
+    try:
+        result=_source_feed(raw)
+        if raw is None:RANDOM_FEED_SNAPSHOT=(time.monotonic(),result)
+        return result
     finally:DISCOVER_FOLDER_INDEX.reset(token)
 
 def _source_feed(raw=None):
@@ -1000,6 +1040,85 @@ def release_alert_state(data=None):
     manual=os.environ.get("COMICS_MANUAL_ONLY",os.environ.get("COMICS_TEST_MANUAL_ONLY"))=="1"
     return {**release_notifications.visible_state(data,pages),"scan_schedule":"twice_daily" if manual else "every_two_hours"}
 
+@functools.lru_cache(maxsize=65536)
+def random_discover_keys(title):
+    # Conservative title-only exclusion: a different edition/volume of an
+    # already owned title is not a fresh recommendation. Include article and
+    # common library folder suffix variants, even with uncertain publisher.
+    title=str(title or '').strip()
+    clean,_=comicvine.clean_series(title)
+    clean=re.sub(r'\s*\((?:18|19|20)\d{2}[^)]*\)\s*$','',clean)
+    clean=re.sub(r'\s*\[(?:Collection|Extras|Annual)\]\s*$','',clean,flags=re.I)
+    clean,_=comicvine.clean_series(clean)
+    values=[title,clean,re.sub(r'^the\s+','',clean,flags=re.I)]
+    return frozenset(filter(None,map(comicvine.title_key,set(values))))
+
+def pick_random_discover(c,owned,excluded):
+    # Entirely local, bounded query; the result doesn't assert download availability.
+    keys=set().union(*(random_discover_keys(t) for t in owned)) if owned else set()
+    excluded=set(excluded)
+    if excluded:
+        for row in c.execute('SELECT name FROM series WHERE id IN ('+','.join('?' for _ in excluded)+')',tuple(excluded)):
+            keys.update(random_discover_keys(row[0]))
+    rows=c.execute("""SELECT id,name,publisher,year,year_ended,current,issue_count FROM series
+        WHERE year_uncertain=0 AND year BETWEEN 1800 AND 2100
+        AND issue_count>=2 AND length(name) BETWEEN 3 AND 100 AND length(publisher)>0
+        ORDER BY RANDOM() LIMIT 512""")
+    for v in rows:
+        if v['id'] in excluded or not random_discover_keys(v['name']).isdisjoint(keys):continue
+        return {'id':v['id'],'title':v['name'],'publisher':v['publisher'],'start_year':v['year'],
+                'end_year':v['year_ended'],'current':bool(v['current']),'issue_count':v['issue_count']}
+    return None
+
+def pick_ready_discover(feed,owned,excluded):
+    # Prefer real cached releases with a known direct link and zero ownership.
+    # This is a listing-level check, not a test of an upstream file transfer.
+    import random
+    keys=set().union(*(random_discover_keys(t) for t in owned)) if owned else set()
+    candidates={}
+    for x in feed.get('items',[])+feed.get('extras',[]):
+        if x.get('local') or x.get('issue_owned'):continue
+        if x.get('kind')=='bundle':
+            coverage=x.get('bundle_coverage') or {}
+            spec=source_releases.bundle_range(x)
+            if not spec or x.get('bundle_ready') is not True or coverage.get('owned')!=0 or not coverage.get('missing'):continue
+            title=spec['title'];year=spec['year'];end=spec.get('end_year');count=coverage['total']
+        else:
+            identity=x.get('series_identity') or {};check=x.get('source_check') or {}
+            if check.get('state')!='matched' or not identity.get('title'):continue
+            title=identity['title'];year=identity.get('start_year');end=None;count=(x.get('series_count') or {}).get('count')
+        title_keys=random_discover_keys(title)
+        if not title_keys or not title_keys.isdisjoint(keys):continue
+        key=comicvine.title_key(title)
+        ident=1000000000+int(hashlib.sha256(key.encode()).hexdigest()[:8],16)
+        if ident in excluded:continue
+        item={'id':ident,'title':title,'publisher':x.get('publisher'),'start_year':year,
+              'end_year':end,'issue_count':count,'release':x}
+        old=candidates.get(key)
+        if not old or (x.get('listed') or 0)>(old['release'].get('listed') or 0):candidates[key]=item
+    return random.choice(list(candidates.values())) if candidates else None
+
+def random_discover(exclude=''):
+    if not gcd_local.ready():return {'item':None,'message':'Local GCD catalog is not installed.'}
+    excluded={int(v) for v in str(exclude).split(',')[:40] if re.fullmatch(r'\d{1,10}',v)}
+    with db() as c:owned=[r[0] for r in c.execute('SELECT series FROM series_stats')]
+    owned.extend(s for p,s in source_releases.registrations().values())
+    owned.extend(t.get('series','') for t in new_series.tracked())
+    snapshot_at,snapshot=RANDOM_FEED_SNAPSHOT
+    # Use the already-computed feed from the normal Discover refresh/background
+    # scan. No concurrent full catalog scans triggered by repeated shuffles.
+    ready=None
+    if snapshot and time.monotonic()-snapshot_at<180:
+        consumed=set(downloads.blocked_bundle_pages())|set(downloads.processed_bundle_pages())
+        ready={**snapshot,'extras':[x for x in snapshot.get('extras',[]) if downloads.bundle_key(x['page']) not in consumed]}
+    item=pick_ready_discover(ready,owned,excluded) if ready else None
+    if item:return {'item':item,'source':'Cached release listing','message':None}
+    c=gcd_local.conn()
+    try:item=pick_random_discover(c,owned,excluded)
+    finally:c.close()
+    return {'item':item,'source':gcd_local.SOURCE,'snapshot':gcd_local.SNAPSHOT,
+            'message':None if item else 'No new catalog suggestion in this sample. Try shuffling again.'}
+
 def discover_entry(page):
     raw=source_releases.lookup_item(page)
     if not raw or raw.get('kind','issue')!='issue':return None
@@ -1023,7 +1142,12 @@ def discover_search(query,start=1):
             plan=bundle_download_plan({**i,'publisher':source_bundle_publisher(i) or bundle_publisher_hint(i)},states)
             if plan and plan['missing']==0:continue
             lookup.append({'page':i['page'],'title':i['title'],'year':i['year']})
-    return {**result,'items':data['items']+data['extras'],'pending_bundles':pending,'lookup_bundles':lookup}
+    unavailable=sum(1 for i in result['items'] if i.get('kind')=='bundle' and
+                    (not source_releases.small_bundle(i) or status.get(i['page'])=='unavailable' or downloads.bundle_is_blocked(i['page'])))
+    message=result.get('message')
+    if unavailable and not message:
+        message=f'{unavailable} matching bundle listing'+('s' if unavailable!=1 else '')+' hidden: unsupported archive type, inaccessible link or no verified direct archive.'
+    return {**result,'items':data['items']+data['extras'],'pending_bundles':pending,'lookup_bundles':lookup,'message':message,'unavailable_bundles':unavailable}
 
 def recently_added_series():
     # Registration and actual successful filing events, never publication year
@@ -1833,7 +1957,7 @@ def make_index():
         CREATE TABLE comics(id TEXT UNIQUE NOT NULL, rel TEXT UNIQUE NOT NULL, publisher TEXT NOT NULL, series TEXT NOT NULL, title TEXT NOT NULL, year INTEGER, format TEXT NOT NULL);
         CREATE VIRTUAL TABLE search USING fts5(title,series,publisher,tokenize='unicode61 remove_diacritics 2');
         CREATE TABLE summary(key TEXT PRIMARY KEY,value TEXT NOT NULL);""")
-        rows=[];total=0;errors=[]
+        rows=[];total=0;total_bytes=0;errors=[]
         def flush():
             nonlocal total
             c.executemany('INSERT INTO comics VALUES (?,?,?,?,?,?,?)',rows);total+=len(rows);rows.clear()
@@ -1846,6 +1970,8 @@ def make_index():
                 if suffix not in EXT:continue
                 p=pathlib.Path(d)/f
                 if p.is_symlink():continue
+                try:total_bytes+=p.stat().st_size
+                except OSError as exc:errors.append(str(exc));continue
                 rel=p.relative_to(ROOT).as_posix()
                 publisher=parts[0];series=parts[1] if len(parts)>1 else publisher;title=p.stem
                 ident=hashlib.sha256(rel.encode('utf-8','surrogateescape')).hexdigest()[:32]
@@ -1864,7 +1990,7 @@ def make_index():
           CREATE INDEX comic_year ON comics(year DESC,title COLLATE NOCASE,id);
           CREATE INDEX comic_title ON comics(title COLLATE NOCASE,id);""")
         rebuild_series_stats(c)
-        for key,value in [('total',total),('indexed_at',int(time.time()))]:c.execute('INSERT INTO summary VALUES (?,?)',(key,str(value)))
+        for key,value in [('total',total),('total_bytes',total_bytes),('indexed_at',int(time.time()))]:c.execute('INSERT INTO summary VALUES (?,?)',(key,str(value)))
         c.commit();assert c.execute('PRAGMA quick_check').fetchone()[0]=='ok';c.close()
         os.chmod(temp,0o600);os.replace(temp,DB);INDEX_ERROR=None
         logging.info('Indexed %d comics',total)
@@ -2187,6 +2313,12 @@ def cleanup_cache():
     except OSError:pass
 
 INDEX_WAKE=threading.Event()
+def index_storage_current():
+    if not DB.exists():return False
+    try:
+        with db() as c:return c.execute("SELECT 1 FROM summary WHERE key='total_bytes'").fetchone() is not None
+    except sqlite3.Error:return False
+
 def index_loop():
     manual=os.environ.get('COMICS_MANUAL_ONLY',os.environ.get('COMICS_TEST_MANUAL_ONLY'))=='1'
     next_cleanup=0
@@ -2196,11 +2328,11 @@ def index_loop():
             requested=INDEX_WAKE.is_set()
             INDEX_WAKE.clear()
             changed=downloads.OUT.is_dir() and (not DB.exists() or downloads.OUT.stat().st_mtime>DB.stat().st_mtime)
-            if requested or changed or not DB.exists() or now-DB.stat().st_mtime>21600:make_index()
+            if requested or changed or not index_storage_current() or now-DB.stat().st_mtime>21600:make_index()
             if now>=next_cleanup:cleanup_cache();next_cleanup=now+600
             INDEX_WAKE.wait(3)
         else:
-            if not DB.exists() or now-DB.stat().st_mtime>21600:make_index()
+            if not index_storage_current() or now-DB.stat().st_mtime>21600:make_index()
             cleanup_cache();time.sleep(600)
 
 
@@ -2366,7 +2498,7 @@ def file_into_series(src,target):
             c.execute('BEGIN IMMEDIATE')
             cur=c.execute('INSERT INTO comics VALUES (?,?,?,?,?,?,?)',(ident,rel,pub,series,dest.stem,int(year) if year else None,dest.suffix[1:].upper()))
             c.execute('INSERT INTO search(rowid,title,series,publisher) VALUES (?,?,?,?)',(cur.lastrowid,dest.stem,series,pub))
-            c.execute("UPDATE summary SET value=CAST(value AS INTEGER)+1 WHERE key='total'")
+            c.execute("UPDATE summary SET value=CAST(value AS INTEGER)+1 WHERE key='total'");c.execute("UPDATE summary SET value=CAST(value AS INTEGER)+? WHERE key='total_bytes'",(st.st_size,))
             refresh_series_stats(c,pub,series)
             c.commit()
         except Exception:c.rollback();raise
@@ -2421,7 +2553,7 @@ def file_collection(src,target):
         c=sqlite3.connect(DB,timeout=10)
         try:
             c.execute('BEGIN IMMEDIATE');cur=c.execute('INSERT INTO comics VALUES (?,?,?,?,?,?,?)',(ident,rel,pub,series,dest.stem,int(item['year']),dest.suffix[1:].upper()))
-            c.execute('INSERT INTO search(rowid,title,series,publisher) VALUES (?,?,?,?)',(cur.lastrowid,dest.stem,series,pub));c.execute("UPDATE summary SET value=CAST(value AS INTEGER)+1 WHERE key='total'");refresh_series_stats(c,pub,series);c.commit()
+            c.execute('INSERT INTO search(rowid,title,series,publisher) VALUES (?,?,?,?)',(cur.lastrowid,dest.stem,series,pub));c.execute("UPDATE summary SET value=CAST(value AS INTEGER)+1 WHERE key='total'");c.execute("UPDATE summary SET value=CAST(value AS INTEGER)+? WHERE key='total_bytes'",(st.st_size,));refresh_series_stats(c,pub,series);c.commit()
         except Exception:c.rollback();raise
         finally:c.close()
         own=None
@@ -2437,7 +2569,7 @@ def file_collection(src,target):
         raise
     finally:INDEX_LOCK.release()
 
-BUNDLE_FILING_REV=37
+BUNDLE_FILING_REV=38
 def verified_archive_identity(path,meta,name,preferred):
     # A locally reviewed printed indicia is independent evidence. An exact
     # hash binds a review to the original archive bytes; never infer solely
@@ -3668,6 +3800,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/notifications/ntfy':return self.j(release_notifications.ntfy_settings())
             if path=='/api/settings':return self.j(new_series.settings())
             if path=='/api/new-series':return self.j(discovery_list())
+            if path=='/api/source-releases/random':return self.j(random_discover(get('exclude')[:500]))
             if path=='/api/source-releases/search':return self.j(discover_search(get('q')[:100],int(get('start') or 1)))
             if path=='/api/source-releases':return self.j(source_feed())
             if path=='/api/coverage/status':return self.j(scan_status())
@@ -3688,6 +3821,8 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/insights':
                 with db() as c:
                     stats=dict(c.execute("SELECT count(*) total,count(DISTINCT CASE WHEN publisher NOT IN ('Extras','Doubles') THEN publisher END) publisher_count,count(year) known_year,min(year) oldest_year,max(year) newest_year FROM comics").fetchone())
+                    storage=c.execute("SELECT value FROM summary WHERE key='total_bytes'").fetchone()
+                    stats['total_bytes']=int(storage[0]) if storage else None
                     stats['unknown_year']=stats['total']-stats['known_year']
                     stats['series_count']=c.execute("SELECT count(*) FROM (SELECT 1 FROM comics WHERE publisher NOT IN ('Extras','Doubles') GROUP BY publisher,series)").fetchone()[0]
                     stats['publishers']=[dict(r) for r in c.execute("SELECT publisher name,count(*) count FROM comics WHERE publisher NOT IN ('Extras','Doubles') GROUP BY publisher ORDER BY count DESC,publisher LIMIT 10")]

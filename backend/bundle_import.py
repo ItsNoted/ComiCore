@@ -48,6 +48,14 @@ def bundle_keys(preferred):
                         if wanted and wanted<=nums:matches.append(v['name'])
                     if len(matches)==1:keys.add(title_key(matches[0]))
             except (sqlite3.Error,OSError,TypeError,ValueError):pass
+    if (preferred.get('source_only') and preferred.get('source_verified') and preferred.get('year')==1991
+        and comicvine.publisher(preferred.get('publisher'))=='valiant' and title_key(preferred.get('title'))=='wwfbattlemania'
+        and set(preferred.get('numbers',[]))=={'1','2','3','4','5'}):
+        try:
+            with gcd_local.conn() as c:
+                v=c.execute("SELECT id FROM series WHERE id=25419 AND normalized='worldwrestlingfederationbattlemania' AND year=1991 AND issue_count=5 AND publisher='Acclaim / Valiant'").fetchone()
+                if v:keys.add('worldwrestlingfederationbattlemania')
+        except (sqlite3.Error,OSError):pass
     # Catalog-confirmed shorthand aliases. Scope to the exact publisher,
     # title and start year; arbitrary title prefixes are not aliases.
     aliases={
@@ -58,6 +66,10 @@ def bundle_keys(preferred):
         ('zenescopeentertainment',2016,'redagent'):'Grimm Fairy Tales Presents Red Agent',
         ('image',2010,'marineman'):"Ian Churchill's Marineman",
     }
+    if (not preferred.get('source_only') and preferred.get('year')==1985
+        and comicvine.publisher(preferred.get('publisher'))=='charlton' and title_key(preferred.get('canonical_title'))=='professorcoffin'
+        and set(preferred.get('numbers',[]))=={'19','20','21'} and set((preferred.get('issue_segments') or {}).values())=={'gcd:11482'}):
+        keys.add(title_key('Prof Coffin'))
     alias=aliases.get((comicvine.publisher(preferred.get('publisher')),preferred.get('year'),title_key(preferred.get('canonical_title'))))
     if alias and not preferred.get('source_only'):
         nums=preferred.get('numbers') or []
@@ -67,7 +79,7 @@ def bundle_keys(preferred):
 
 def same_scan_publisher(label,publisher):
     a,b=comicvine.publisher(label),comicvine.publisher(publisher)
-    return a==b or (a,b) in {('goldkey','western'),('whitman','western'),('oni','onipress'),('ace','acemagazines1940s1950s'),('acemagazines','acemagazines1940s1950s'),('quality','qualitycomics'),('qualty','qualitycomics'),('paradox','dccomics')}
+    return a==b or (a,b) in {('goldkey','western'),('whitman','western'),('oni','onipress'),('ace','acemagazines1940s1950s'),('acemagazines','acemagazines1940s1950s'),('quality','qualitycomics'),('qualty','qualitycomics'),('paradox','dccomics'),('redcircle','archiecomics'),('redcirclecomics','archiecomics')}
 
 def catalog_issue_year(preferred,n,year):
     # A source pack can contain an extra unreleased issue, while its
@@ -383,7 +395,90 @@ def catalog_volume_start_label(meta,name,preferred,keys):
         return {'publisher':route['publisher'],'series':route['series'],'number':n,'year':canonical,'verified_bundle_titles':sorted(keys),**({'source_verified':True,'source_page':preferred['source_page']} if preferred.get('source_verified') else {})}
     except (ValueError,TypeError,KeyError,OSError,sqlite3.Error):return None
 
+def catalog_vintage_filename(stem,preferred,member_path,keys):
+    """Normalize bounded scan/date labels, not issue identity or unrelated editions."""
+    # Exact, dated catalog and complete matching parent range; permit a
+    # date-free parent only when the member supplies a cataloged date.
+    parent_ok=member_context(member_path,preferred)
+    dated_parent=member_context(member_path,preferred,require_dates=True)
+    # Explicit Vol. qualifier in the parent is independently checked
+    # against the listing, never removed from an unrelated volume.
+    if not parent_ok and member_path:
+        parent=pathlib.PurePosixPath(member_path).parent.name
+        v=re.fullmatch(r'(.+?)\s+Vol\.?\s+(\d+)\s+(\d+\s*[-–—]\s*\d+\s*\([^()]+\))',parent,re.I)
+        adv=re.search(r'\s+Vol\.?\s+(\d+)$',preferred.get('title',''),re.I)
+        if v and adv and v[2]==adv[1] and title_key(v[1]) in keys:
+            parent_ok=dated_parent=member_context(v[1]+' '+v[3]+'/file.cbz',preferred,require_dates=True)
+    if preferred.get('source_only') or not parent_ok:return stem
+    month=r'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)'
+    year=r'((?:18|19|20)\d{2})'
+    # "Title - YEAR - #NN" legacy scan filenames.
+    reverse=re.fullmatch(rf'(.+?)\s+-\s+{year}\s+-\s+0*(\d+)',stem)
+    if reverse:
+        n=comicvine.number(reverse[3]);y=reverse[2]
+        if title_key(reverse[1]) in keys and n in preferred['numbers'] and str((preferred.get('issue_segments') or {}).get(n,'')).startswith('gcd:') and y in (preferred.get('issue_year_options') or {}).get(n,[]):return f'{reverse[1]} {n} ({y})'
+        return stem
+    m=re.fullmatch(r'(.+?)\s+(?:#|Issue\s+)?0*(\d+)\s*(.+)',stem,re.I)
+    if not m or title_key(m[1]) not in keys:return stem
+    n=comicvine.number(m[2]);tail=m[3].strip()
+    if n not in preferred['numbers'] or not str((preferred.get('issue_segments') or {}).get(n,'')).startswith('gcd:'):return stem
+    route=(preferred.get('issue_targets') or {}).get(n) or preferred
+    opts=(preferred.get('issue_year_options') or {}).get(n,[])
+    y=label=None
+    # Month/year plus a recognized scanner credit.
+    v=re.fullmatch(rf'\({month}\s+{year}\)\s*\[Pyramid\]',tail,re.I)
+    if v:y=v[1]
+    # Exact publisher and month/year with known cover-to-cover credits.
+    v=re.fullmatch(rf'\({month}\s+{year}-([A-Za-z .&-]+)\)\s+c2c\s*\([^()]+\)',tail,re.I)
+    if v:y,label=v[1],v[2]
+    v=re.fullmatch(rf'\(c2c\)\s*\({year}-(?:0[1-9]|1[0-2])\)\s*\(([A-Za-z .&-]+)\)\s+Krac Comicwanderer',tail,re.I)
+    if v:y,label=v[1],v[2]
+    v=re.fullmatch(rf'c2c\s+([A-Za-z .&-]+?)\s+{month}\s+{year}\s+Kracalactaka DMiles',tail,re.I)
+    if v:label,y=v[1],v[2]
+    v=re.fullmatch(rf'\(([A-Za-z .&-]+?)\s+{year}\)\s+c2c\s*\([^()]+\)',tail,re.I)
+    if v:label,y=v[1],v[2]
+    # Limited-run count, exact publisher and specific date.
+    v=re.fullmatch(rf'\(of\s+(\d+)\)\s*\[([A-Za-z .&-]+)\]\s*\({month}\s+{year}\)\s*\([^()]+\)\s+c2c',tail,re.I)
+    if v and int(v[1])==(preferred.get('issue_totals') or {}).get(n):label,y=v[2],v[3]
+    v=re.fullmatch(rf'\({year}\)(?:\s*\([^()]+\))+\s+c2c',tail,re.I)
+    if v:y=v[1]
+    # An unclosed imprint tag is accepted only with exact dated parent,
+    # known publisher, unique catalog year and no other filename text.
+    v=re.fullmatch(r'\(([A-Za-z .&-]+)',tail)
+    if v and dated_parent:
+        actual=(preferred.get('issue_years') or {}).get(n)
+        label,y=v[1],actual if actual in opts else (opts[0] if len(opts)==1 else None)
+    if not y or y not in opts:return stem
+    if label and not same_scan_publisher(label,route['publisher']):return stem
+    if any(t!=y for t in re.findall(r'(?<!\d)(?:18|19|20)\d{2}(?!\d)',tail)):return stem
+    return f'{m[1]} {n} ({y})'
+
+def multi_title_member(meta,name,preferred):
+    stem=pathlib.PurePosixPath(name).stem
+    m=re.fullmatch(r'(.+?)\s+(?:#|Issue\s+)?0*(\d+)(?:\s+(.*))?',stem,re.I)
+    if not m:return None
+    n=comicvine.number(m[2]);route=(preferred.get('issue_targets') or {}).get(n);label=(preferred.get('issue_series_titles') or {}).get(n)
+    if not route or not label or title_key(m[1])!=title_key(label):return None
+    if meta.get('series') and title_key(meta['series'])!=title_key(label):return None
+    if meta.get('issue_number') and comicvine.number(meta['issue_number'])!=n:return None
+    if meta.get('publisher') and not same_scan_publisher(meta['publisher'],route['publisher']):return None
+    opts=(preferred.get('issue_year_options') or {}).get(n,[])
+    actual=(preferred.get('issue_years') or {}).get(n)
+    if not actual or actual not in opts:return None
+    tail=(m[3] or '').strip()
+    month=r'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)'
+    y=None
+    if tail:
+        d=re.fullmatch(r'\((?:0[1-9]|1[0-2])-((?:18|19|20)\d{2})\)|\(((?:18|19|20)\d{2})\)(?:\s*\(titansfan\))?',tail,re.I)
+        c=re.fullmatch(rf'c2c\s+(?:Archie Comics\s+)?\(Red Circle\)\s*\(((?:18|19|20)\d{{2}})\s+{month}\)\s+titansfan',tail,re.I)
+        if d:y=d[1] or d[2]
+        elif c and same_scan_publisher('Red Circle',route['publisher']):y=c[1]
+        else:return None
+    if y and y not in opts or meta.get('year') and str(meta['year']) not in opts:return None
+    return {'publisher':route['publisher'],'series':route['series'],'number':n,'year':actual,'verified_bundle_titles':[title_key(label)]}
+
 def target_for(meta,name,series_rows,preferred=None,member_path=None):
+    if preferred and preferred.get('multi_title'):return multi_title_member(meta,name,preferred)
     title=meta.get('series'); num=comicvine.number(meta.get('issue_number')); year=str(meta.get('year') or '');pub=meta.get('publisher');filename_year=None
     # The preflight has verified both the advertised and canonical title.
     # Compare exact aliases only, never arbitrary shared prefixes.
@@ -595,6 +690,11 @@ def target_for(meta,name,series_rows,preferred=None,member_path=None):
                 n=comicvine.number(m_album[2]);e=editions.get(n)
                 if e and n in preferred['numbers'] and title_key(m_album[3])==e[0] and (not m_album[4] or m_album[4]==e[1]) and e[1] in ((preferred.get('issue_year_options') or {}).get(n) or []):
                     filename_stem=f'{m_album[1]} {n} ({e[1]})'
+        if preferred.get('source_only') and 'worldwrestlingfederationbattlemania' in keys:
+            w=re.fullmatch(r'World Wrestling Federation Battlemania\s+0*1\s*\(August 1991\)\s*\[Pyramid\]',filename_stem,re.I)
+            if w and pathlib.PurePosixPath(member_path or '').parent.name=='WWF Battlemania 01-05':
+                filename_stem='World Wrestling Federation Battlemania 1 (1991)'
+        filename_stem=catalog_vintage_filename(filename_stem,preferred,member_path,keys)
         filename_stem=catalog_legacy_member(filename_stem,preferred,member_path)
         filename_stem=catalog_scan_label(filename_stem,preferred,member_path)
         filename_stem=vintage_scan_stem(filename_stem,preferred,member_path)
