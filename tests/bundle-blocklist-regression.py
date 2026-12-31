@@ -46,7 +46,14 @@ for fn in (lambda:server.queue_selected_release(page('denied')),lambda:server.qu
 # Backend filtering applies in both feed and search; other listings remain.
 def record(slug):return {'kind':'bundle','page':page(slug),'title':'Fixture #1 – 2 (2000)','year':2000,'number':'','listed':1,'tags':[]}
 raw={'updated':1,'items':[],'extras':[record('denied'),record('ok')]}
-with patch.object(source_releases,'bundle_status',return_value={page('denied'):'matched',page('ok'):'matched'}),patch.object(server,'bundle_download_plan',return_value=None),patch.object(source_releases,'search',return_value={'items':raw['extras'],'next_page':None}):
+# Since Discover only surfaces actionable bundles, supply a verified plan for
+# the non-blocked listing so this test isolates the exact blocklist filter.
+ready={'spec':{'numbers':['1','2'],'issue_years':{'1':'2000','2':'2000'}},'value':{'publisher':'Fixture'},'owned':0,'missing':2,'total':2}
+with patch.object(source_releases,'bundle_status',return_value={page('denied'):'matched',page('ok'):'matched'}),patch.object(server,'bundle_download_plan',return_value=ready),patch.object(source_releases,'search',return_value={'items':raw['extras'],'next_page':None}):
  assert [x['page'] for x in server.source_feed(raw)['extras']]==[page('ok')]
  assert [x['page'] for x in server.discover_search('Fixture')['items']]==[page('ok')]
 print('PASS: 404/410/wrong page, repeated 403; transient, cancelled, held, single-issue and recovered transfers excluded. Exact listing normalized, persists independently of history, feed/search and enqueue guarded.')
+
+# A verified link without an actionable catalog plan stays hidden.
+with patch.object(source_releases,'bundle_status',return_value={page('ok'):'matched'}),patch.object(server,'bundle_download_plan',return_value=None):
+ assert server.source_feed(raw)['extras']==[]
