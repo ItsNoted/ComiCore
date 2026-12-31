@@ -36,7 +36,9 @@ Run:
 docker compose up -d
 ```
 
-Open [http://localhost:18872](http://localhost:18872). Set your admin password during onboarding and optionally enter a [Comic Vine API key](https://comicvine.gamespot.com/api/). You can skip the key and configure it later in Settings.
+Open [http://localhost:18872](http://localhost:18872) and set your admin password during onboarding.
+
+**No Comic Vine API key is required to start discovering comics.** Comicore includes a local [Grand Comics Database (GCD) metadata index](metadata/gcd/README.md) so you can discover single issues and bundles as verified listings become available. Comic Vine is optional for additional metadata, and you can add an [API key](https://comicvine.gamespot.com/api/) later in Settings.
 
 Place your comics in `./comics` or change the left side of the volume mapping to your existing library path. Keep `./data` backed up; it holds settings, credentials and the library index.
 
