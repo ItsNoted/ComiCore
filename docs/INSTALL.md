@@ -55,6 +55,7 @@ Replace the image in the Compose file with `comicore:local` and run `docker comp
 
 - `COMICS_MANUAL_ONLY=1` is the default. Set it to `0` only if you want the older background following workflow.
 - `COMICS_NTFY_URL` can configure automatic-download notifications.
+- Bundle discovery uses local catalog and cached metadata by default; an explicit per-bundle search lookup can use Comic Vine. Set `COMICS_BUNDLE_BACKGROUND_CV=1` only to opt into background Comic Vine bundle enrichment.
 - An optional compatible local GCD metadata index can be placed at `./data/gcd-local-index.sqlite3`. GCD metadata is CC BY-SA 4.0. See [Grand Comics Database](https://www.comics.org/).
 - Comic Vine requests honor provider pauses. Check All spaces lookups by at least 2.5 seconds.
 

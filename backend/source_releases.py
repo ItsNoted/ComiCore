@@ -289,7 +289,7 @@ def metadata_bundle_items():
     out={i['page']:i for i in recent_bundle_items()+search}
     return list(out.values())
 
-def recent_bundle_step():
+def recent_bundle_step(available=None):
     # Never run on a page request. Advance one metadata feed page at a time,
     # wait between calls, and preserve progress across restarts.
     try:s=json.loads(RECENT_BUNDLE_SCAN.read_text())
@@ -301,9 +301,17 @@ def recent_bundle_step():
     if s.get('version')!=RECENT_BUNDLE_SCAN_VERSION:
         # Continue the older bounded scan instead of starting it over.
         s={'page':max(1,int(s.get('page',1))) if s.get('version') else (33 if len(recent)>=20 else 1),'next_at':0,'version':RECENT_BUNDLE_SCAN_VERSION,'goal':goal}
-    if s.get('next_at',0)>now and goal<=s.get('goal',goal):return
-    if len(recent)>=goal:
-        s={'page':max(1,int(s.get('page',1))),'next_at':now+12*3600,'version':RECENT_BUNDLE_SCAN_VERSION,'goal':goal}
+    # In local-only mode replenish against the actual number of unowned,
+    # actionable bundles, rather than raw history including consumed packs.
+    # Preserve existing 429/503 pauses and end-of-feed cooldown. On the
+    # first policy transition only, wake a long scheduled inventory sleep.
+    local_policy=available is not None
+    if local_policy and s.get('policy')!='missing-v1' and available<RECENT_BUNDLE_DISPLAY and s.get('next_at',0)>now+3600:
+        s['next_at']=now
+    if local_policy and s.get('reason')=='supply' and available<RECENT_BUNDLE_DISPLAY:s['next_at']=now
+    if s.get('next_at',0)>now and (local_policy or goal<=s.get('goal',goal)):return
+    if (available>=RECENT_BUNDLE_DISPLAY if local_policy else len(recent)>=goal):
+        s={'page':max(1,int(s.get('page',1))),'next_at':now+12*3600,'version':RECENT_BUNDLE_SCAN_VERSION,'goal':goal,'reason':'supply'}
     else:
         page=max(1,min(RECENT_BUNDLE_MAX_PAGES,int(s.get('page',1))))
         url=EXTRA_FEED if page==1 else EXTRA_FEED+'?paged='+str(page)
@@ -329,6 +337,7 @@ def recent_bundle_step():
                 s={'page':page,'next_at':now+300,'xml_failures':failures} if failures<3 else {'page':page+1 if page<RECENT_BUNDLE_MAX_PAGES else 1,'next_at':now+300,'last_malformed_page':page}
             except (OSError,ValueError):s={'page':page,'next_at':now+300}
     s.update(version=RECENT_BUNDLE_SCAN_VERSION,goal=goal)
+    if local_policy:s.update(policy='missing-v1',available=int(available))
     with tempfile.NamedTemporaryFile('w',dir=RECENT_BUNDLE_SCAN.parent,delete=False) as f:json.dump(s,f);f.flush();os.fsync(f.fileno());name=f.name
     os.replace(name,RECENT_BUNDLE_SCAN)
 def pending_bundles():

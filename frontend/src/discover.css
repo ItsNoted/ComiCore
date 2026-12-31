@@ -42,3 +42,5 @@
  .discover-view-type-row .mantine-SegmentedControl-label{font-size:11px;padding-inline:4px}
  .discover-view-type-row .discover-type input{font-size:11px}
 }
+
+.discover-series-card .discover-add .mantine-Button-section[data-position="left"]{display:none}.discover-series-card .discover-add .mantine-Button-label{white-space:normal;text-align:center;line-height:1.08;text-overflow:clip}

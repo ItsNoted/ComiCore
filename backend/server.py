@@ -26,6 +26,15 @@ CONFIG_FILE=DATA/'server-config.json'
 CONFIG=json.loads(CONFIG_FILE.read_text()) if CONFIG_FILE.is_file() else {}
 def setting(name,default):
     return os.environ.get('COMICS_'+name.upper(),CONFIG.get(name,default))
+# A local-only background bundle policy preserves provider quota for explicit requests.
+BUNDLE_BACKGROUND_CV=str(setting('bundle_background_cv','0')).lower() not in ('0','false','off')
+BUNDLE_METADATA_LOCK=threading.Lock()
+if not BUNDLE_BACKGROUND_CV:
+    # The normal pool can saturate with already-owned or processed packs.
+    # Expand the historical pool only for the local-only replenishment mode.
+    source_releases.RECENT_BUNDLE_MAX=1000
+    source_releases.RECENT_BUNDLE_MAX_PAGES=960
+    source_releases.RECENT_BUNDLE_AGE=3*365*86400
 ROOT=pathlib.Path(setting('root','/comics')).resolve()
 DB=DATA/'archive.sqlite3'; COVERS=DATA/'covers'; COVERS.mkdir(mode=0o700,exist_ok=True)
 DIST=BASE/'dist'; COVERAGE_DB=DATA/'series-coverage.sqlite3'
@@ -164,12 +173,20 @@ def source_link_loop():
         time.sleep(5)
 
 def bundle_link_loop():
+    supply=None;next_supply=0
     while True:
         try:
             if getcomics.pause_until()<=time.time() and not new_series.bulk_pending(limit=1):
                 pending=source_releases.pending_bundles()
+                if not BUNDLE_BACKGROUND_CV:
+                    consumed=set(downloads.processed_bundle_pages())|set(downloads.blocked_bundle_pages())
+                    pending=[i for i in pending if downloads.bundle_key(i['page']) not in consumed]
                 if pending:source_releases.check_bundle(pending[0])
-                else:source_releases.recent_bundle_step()
+                else:
+                    if not BUNDLE_BACKGROUND_CV and time.monotonic()>=next_supply:
+                        supply=sum(1 for i in source_feed()['extras'] if not i.get('local'))
+                        next_supply=time.monotonic()+60
+                    source_releases.recent_bundle_step(available=supply if not BUNDLE_BACKGROUND_CV else None)
         except Exception:logging.exception('Bundle source availability deferred')
         time.sleep(5)
 
@@ -580,17 +597,21 @@ def source_bundle_fallback(item,catalog=None,states=None,records=None):
     if not catalog:
         exact=exact_bundle_catalog_without_hint(item,spec)
         if exact:return {**exact,'spec':{**exact['spec'],'source_verified':True,'source_page':page,'source_only':False}}
-    if state not in ('unavailable','incomplete'):return None
+    if state not in ('unavailable','incomplete','local_only'):return None
+    # Local-only is not evidence that a remote catalog is absent. Never
+    # relax an ambiguous or multi-volume partial catalog solely to save calls.
+    if state=='local_only' and catalog:return None
     if catalog:return {**catalog,'spec':{**catalog['spec'],'source_verified':True,'source_page':page,'source_only':False}}
     pub=source_bundle_publisher(item);nums=set(spec['numbers'])
     if not pub or nums not in ({str(n) for n in range(1,len(nums)+1)},{str(n) for n in range(len(nums))}):return None
     title,_=comicvine.clean_series(spec['title'])
-    if len(cached_bundle_cv_volumes(title,pub,spec['year']))>1:return None
+    cached=cached_bundle_cv_volumes(title,pub,spec['year'])
+    if len(cached)>1 or state=='local_only' and cached:return None
     try:
         with gcd_local.conn() as c:
             keys=sorted({comicvine.norm(t) for t in bundle_title_variants(title)})
             candidates=c.execute('SELECT id FROM series WHERE publisher_key=? AND normalized IN ('+','.join('?' for _ in keys)+') AND year=? AND year_uncertain=0',(gcd_local.publisher(pub),*keys,spec['year'])).fetchall()
-            if len(candidates)>1:return None
+            if len(candidates)>1 or state=='local_only' and candidates:return None
     except (sqlite3.Error,OSError):return None
     value={'id':'source:'+page,'title':title,'publisher':pub,'start_year':spec['year'],'count':len(nums),'source_only':True}
     spec={**spec,'canonical_title':title,'issue_year_options':{n:[] for n in nums},'issue_years':{},'issue_segments':{n:value['id'] for n in nums},'issue_totals':{n:len(nums) for n in nums},'source_verified':True,'source_page':page,'source_only':True}
@@ -652,21 +673,30 @@ def bundle_download_plan(item,states=None,records=None):
             return corrected
     if record:return source_bundle_fallback(item,plan,states,records)
     if bundle_metadata_ready(plan):return plan
+    if not BUNDLE_BACKGROUND_CV:
+        # Read-only, computed at request time; no queued remote work, and
+        # don't overwrite actual catalog results with a synthetic status.
+        states=dict(source_releases.bundle_catalog_states() if states is None else states)
+        if states.get(item.get('page'),{}).get('state') not in ('unavailable','incomplete'):
+            states[item['page']]={'state':'local_only'}
     return source_bundle_fallback(item,plan,states,records) or plan
 
 def bundle_download_ready(plan):
     return bundle_metadata_ready(plan) or bool(plan and plan['spec'].get('source_verified'))
 
-def bundle_metadata_step():
+def bundle_metadata_step(only_page=None):
+    if not BUNDLE_BACKGROUND_CV and only_page is None:return False
     now=int(time.time());states=source_releases.bundle_catalog_states();registered=source_releases.registrations();records=source_releases.source_bundle_records()
     # Don't keep rewriting every pending row while the entire provider budget is full.
-    if comicvine.KEY.is_file() and not cv_available(comicvine.BACKGROUND_LIMIT):return False
+    if only_page is None and comicvine.KEY.is_file() and not cv_available(comicvine.BACKGROUND_LIMIT):return False
     processed=set(downloads.processed_bundle_pages())
-    for item in sorted(source_releases.metadata_bundle_items(),key=lambda i:(i['page'] in registered, bool(states.get(i['page'])), states.get(i['page'],{}).get('next_at',0))):
+    selected=source_releases.lookup_item(only_page) if only_page else None
+    candidates=[selected] if selected and source_releases.small_bundle(selected) and source_releases.bundle_status().get(only_page)=='matched' else [] if only_page else source_releases.metadata_bundle_items()
+    for item in sorted(candidates,key=lambda i:(i['page'] in registered, bool(states.get(i['page'])), states.get(i['page'],{}).get('next_at',0))):
         if downloads.bundle_is_blocked(item['page']) or downloads.bundle_key(item['page']) in processed:continue
         state=states.get(item['page'],{})
         pub=None
-        if state.get('next_at',0)>now and state.get('state')!='ready':
+        if only_page is None and state.get('next_at',0)>now and state.get('state')!='ready':
             if state.get('state')!='unavailable':continue
             spec=source_releases.bundle_range(item)
             if not spec or min(int(n) for n in spec['numbers'])<=1:continue
@@ -719,6 +749,25 @@ def bundle_metadata_step():
             c.execute('INSERT OR REPLACE INTO bundle_metadata_retry VALUES (?,?)',(item['page'],next_at))
         return True
     return False
+
+def manual_bundle_metadata(page):
+    item=source_releases.lookup_item(page)
+    if not item or not source_releases.small_bundle(item) or source_releases.bundle_status().get(page)!='matched':
+        raise ValueError('Select a verified numbered bundle from search.')
+    if downloads.bundle_is_blocked(page) or downloads.bundle_is_processed(page):raise ValueError('Bundle is unavailable or already processed.')
+    def visible():
+        return source_feed({'updated':int(time.time()),'items':[],'extras':[item]})['extras']
+    ready=visible()
+    if ready:return {'item':ready[0],'message':'Bundle already matched locally.'}
+    if not comicvine.KEY.is_file():return {'message':'Comic Vine is not configured.'}
+    if not cv_available(min(comicvine.HOUR_LIMIT,120)):return {'message':'Comic Vine is temporarily unavailable; retry later.'}
+    if not BUNDLE_METADATA_LOCK.acquire(blocking=False):return {'message':'Another bundle metadata lookup is running.'}
+    try:bundle_metadata_step(only_page=page)
+    finally:BUNDLE_METADATA_LOCK.release()
+    ready=visible()
+    if ready:return {'item':ready[0],'message':'Bundle metadata matched.'}
+    state=source_releases.bundle_catalog_states().get(page,{})
+    return {'message':state.get('message') or 'No unique verified catalog match.'}
 
 def bundle_metadata_loop():
     while True:
@@ -815,6 +864,7 @@ def _source_feed(raw=None):
     preview=(DATA/'discover-seed.json').is_file()
     with db() as c:local=[dict(r) for r in c.execute('SELECT publisher,series,start_year,file_count FROM series_stats')]
     known=new_series.feed();tracked={x['id']:x for x in new_series.tracked()}
+    tracked_by_folder={(x['publisher'],x['series']):x['value'] for x in tracked.values()}
     names={comicvine.publisher(x['publisher']):x['publisher'] for x in local+known}
     standard={'ignitionpress':'Ignition Press','marvel':'Marvel','dccomics':'DC Comics','image':'Image Comics','darkhorsecomics':'Dark Horse Comics','dynamiteentertainment':'Dynamite Entertainment','boomstudios':'BOOM! Studios','idwpublishing':'IDW Publishing','archiecomics':'Archie Comics','titancomics':'Titan Comics','valiantentertainment':'Valiant Entertainment','onipress':'Oni Press','madcavestudios':'Mad Cave Studios','rebellion':'Rebellion','fantagraphics':'Fantagraphics','vaultcomics':'Vault Comics'}
     alias={'dynamite':'dynamiteentertainment','idw':'idwpublishing','madcave':'madcavestudios','archie':'archiecomics','boom':'boomstudios','fantagraphicsbooks':'fantagraphics','titan':'titancomics','ignitionpress':'ignitionpress'}
@@ -874,7 +924,7 @@ def _source_feed(raw=None):
         if registered:matched=local_exact.get(tuple(registered)) or matched
         saved=(metadata.get(r['page']) or {}).get('value')
         count=None;local_count=None
-        if not registered and (not matched or gcd or saved or v):
+        if (not registered and (not matched or gcd or saved or v)) or gcd:
             try:local_count=gcd_local.release_count(item)
             except (sqlite3.Error,OSError,ValueError,TypeError):pass
         identity=saved or (v if r['number']=='1' else None) or gcd or local_count
@@ -900,11 +950,22 @@ def _source_feed(raw=None):
         elif v:item['candidate']={k:v[k] for k in ('id','title','publisher','start_year','cover','count')}
         if saved and int(saved.get('count') or 0)>0:count={'count':int(saved['count']),'estimated':False,'provider':'Comic Vine'}
         elif v and int(v.get('count') or 0)>0:count={'count':int(v['count']),'estimated':False,'provider':'Comic Vine'}
-        elif not matched:count=local_count
+        elif local_count and (not matched or (key_pub(matched['publisher'])==key_pub(local_count['publisher']) and discover_folder_title(matched['series'])==comicvine.title_key(local_count['title']) and matched.get('start_year')==local_count['start_year'])):count=local_count
+        if not count and matched:
+            cached=tracked_by_folder.get((matched['publisher'],matched['series'])) or {}
+            if int(cached.get('count') or 0)>0:count={'count':int(cached['count']),'estimated':True,'provider':'Cached series metadata'}
         public=preview_seed.get(r['page'],{})
         item['publisher']=item['publisher'] or (saved or {}).get('publisher') or public.get('publisher') or standard.get(pub)
         item['series_count']=count
         item['series_identity']={'title':identity['title'],'start_year':identity['start_year'],'publisher':identity['publisher']} if identity else None
+        # Exact volume identity only. An unresolved title alone is not a
+        # series identity: reboots and same-name publishers must stay separate.
+        if matched:
+            sy=matched.get('start_year') or comicvine.clean_series(matched['series'])[1]
+            item['series_group']=['volume',key_pub(matched['publisher']),discover_folder_title(matched['series']),sy] if sy else ['folder',matched['publisher'],matched['series']]
+        elif identity and identity.get('start_year'):
+            item['series_group']=['volume',key_pub(identity['publisher']),comicvine.title_key(identity['title']),identity['start_year']]
+        else:item['series_group']=['release',item['page']]
         item['cover']=(cover_manifest.get(r['page']) or {}).get('cover') or (cv_covers.get(r['page']) or {}).get('cover') or source_releases.safe_thumb(r.get('search_cover'))
         items.append(item)
     mark_discover_issue_ownership(items,ownership_folders)
@@ -952,8 +1013,17 @@ def discover_search(query,start=1):
     processed=set(downloads.processed_bundle_pages())
     shown={i['page'] for i in data['extras']}
     states=source_releases.bundle_catalog_states()
-    pending=sum(source_releases.small_bundle(i) and not downloads.bundle_is_blocked(i['page']) and downloads.bundle_key(i['page']) not in processed and i['page'] not in shown and (i['page'] not in status or status.get(i['page'])=='matched' and states.get(i['page'],{}).get('state') not in ('unavailable','incomplete')) for i in result['items'])
-    return {**result,'items':data['items']+data['extras'],'pending_bundles':pending}
+    eligible=[i for i in result['items'] if source_releases.small_bundle(i) and not downloads.bundle_is_blocked(i['page']) and downloads.bundle_key(i['page']) not in processed and i['page'] not in shown]
+    pending=sum(i['page'] not in status or BUNDLE_BACKGROUND_CV and status.get(i['page'])=='matched' and states.get(i['page'],{}).get('state') not in ('unavailable','incomplete') for i in eligible)
+    # Not actionable download cards: explicit search-only lookup controls.
+    lookup=[]
+    if not BUNDLE_BACKGROUND_CV:
+        for i in eligible:
+            if status.get(i['page'])!='matched':continue
+            plan=bundle_download_plan({**i,'publisher':source_bundle_publisher(i) or bundle_publisher_hint(i)},states)
+            if plan and plan['missing']==0:continue
+            lookup.append({'page':i['page'],'title':i['title'],'year':i['year']})
+    return {**result,'items':data['items']+data['extras'],'pending_bundles':pending,'lookup_bundles':lookup}
 
 def recently_added_series():
     # Registration and actual successful filing events, never publication year
@@ -3524,6 +3594,9 @@ class Handler(BaseHTTPRequestHandler):
                 try:result,status=queue_selected_release(str(d.get('page',''))[:500])
                 except ValueError as e:return self.j({'error':str(e)[:180]},422)
                 return self.j(result,status)
+            if self.path=='/api/source-releases/bundle-metadata':
+                try:return self.j(manual_bundle_metadata(str(d.get('page',''))[:500]))
+                except ValueError as e:return self.j({'error':str(e)},422)
             if self.path=='/api/source-releases/check':
                 try:return self.j(source_releases.verify(str(d.get('page',''))[:500]))
                 except ValueError as e:return self.j({'error':str(e)},422)
