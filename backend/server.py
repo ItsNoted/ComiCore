@@ -884,6 +884,10 @@ def _source_feed(raw=None):
             # are already in the catalog. Prefer the established populated folder.
             if exact:matched=sorted(exact,key=lambda i:(-i['file_count'],i['series'].casefold()))[0]
             else:matched=None
+        if pub and not gcd and (not matched or not matched.get('start_year')):
+            alias_folder=single_alias_folder(item['publisher'] or pub,r['title'],r['number'],r['year'])
+            if alias_folder:
+                matched=local_exact.get((alias_folder['publisher'],alias_folder['series'])) or matched
         if matched:
             item['local']={'publisher':matched['publisher'],'series':matched['series'],'files':matched['file_count']}
             folders={(matched['publisher'],matched['series'])}
@@ -1153,6 +1157,10 @@ def source_metadata_loop():
 def register_local_release(item):
     # Only a unique exact GCD issue or a current series with the verified
     # preceding numbered issue in the snapshot is eligible for this fallback.
+    alias=single_alias_catalog(item.get('publisher'),item.get('title'),item.get('number'),item.get('year'))
+    if alias:
+        verified,_=alias
+        item={**item,'title':verified['title'],'gcd_metadata':verified}
     match=gcd_local.release_count(item)
     if not match:return None
     gid=match['gcd_id'];vid='gcd:'+str(gid)
@@ -2136,6 +2144,55 @@ def filing_series_equivalent(a,b):
     # A literal ampersand and the word "and" are equivalent only for the same title.
     return getcomics.title_equivalent(re.sub(r'&',' and ',a),re.sub(r'&',' and ',b))
 
+# Known, catalog-scoped printed title variants. Do not accept arbitrary
+# prefixes, removed words, different publishers, years or issue numbers.
+SINGLE_TITLE_ALIASES=(
+    ('marvel',2026,'Wade Wilson: Deadpool',('Wade Wilson: Deadpool',),('Wade Wilson: Deadpool','Wade Wilson')),
+    ('dccomics',2026,'DC x Sonic the Hedgehog: Metal Legion',('DC x Sonic the Hedgehog: Metal Legion','DC x Sonic the Hedgehog: The Metal Legion'),('DC x Sonic the Hedgehog: Metal Legion','DC x Sonic the Hedgehog: The Metal Legion')),
+)
+def single_alias_catalog(pub,series,num,year):
+    try:year=int(year)
+    except (ValueError,TypeError):return None
+    n=comicvine.number(num)
+    title,start=comicvine.clean_series(series)
+    key=comicvine.title_key(title)
+    for publisher,sy,canonical,source_titles,embedded_titles in SINGLE_TITLE_ALIASES:
+        if comicvine.publisher(pub)!=publisher or year!=sy or (start is not None and start!=sy) or key not in {comicvine.title_key(x) for x in source_titles} or not n:continue
+        try:match=gcd_local.release_match(canonical,n,year,[pub])
+        except (sqlite3.Error,OSError,ValueError,TypeError):return None
+        if match and match['start_year']==sy and comicvine.publisher(match['publisher'])==publisher and comicvine.title_key(match['title'])==comicvine.title_key(canonical):
+            return match,embedded_titles
+    return None
+
+def single_alias_folder(pub,series,num,year):
+    proof=single_alias_catalog(pub,series,num,year)
+    if not proof:return None
+    match,_=proof
+    with db() as c:
+        folders=[dict(r) for r in c.execute('SELECT publisher,series,file_count FROM series_stats WHERE start_year=?',(match['start_year'],)) if comicvine.publisher(r['publisher'])==comicvine.publisher(match['publisher']) and comicvine.title_key(comicvine.clean_series(r['series'])[0])==comicvine.title_key(match['title'])]
+    if len(folders)!=1:return None
+    return folders[0]
+
+def single_alias_target(meta,target):
+    pub,series,num,year=(target.get(k) for k in ('publisher','series','number','year'))
+    if target.get('kind') in ('bundle','collection') or target.get('source_verified') or target.get('verified_bundle_titles') or not meta.get('publisher') or comicvine.publisher(meta['publisher'])!=comicvine.publisher(pub) or comicvine.number(meta.get('issue_number'))!=num or str(meta.get('year') or '')!=str(year):return None
+    proof=single_alias_catalog(pub,series,num,year)
+    if not proof:return None
+    _,aliases=proof
+    key=comicvine.title_key(comicvine.clean_series(meta.get('series',''))[0])
+    if key not in {comicvine.title_key(x) for x in aliases}:return None
+    folder=single_alias_folder(pub,series,num,year)
+    if not folder:return None
+    if (pub,series)!=(folder['publisher'],folder['series']):
+        # Only redirect an empty source-only placeholder; never move another
+        # populated volume or merge two ambiguous canonical folders.
+        if new_series.tracked_entry(pub,series):return None
+        with db() as c:
+            if c.execute('SELECT 1 FROM comics WHERE publisher=? AND series=? LIMIT 1',(pub,series)).fetchone():return None
+        old=ROOT/pub/series
+        if not old.is_dir() or old.is_symlink() or any(old.iterdir()):return None
+    return {**target,'publisher':folder['publisher'],'series':folder['series']}
+
 def issue_labeled_series_match(meta,target):
     # Some releases put "Series #19 – Story Title" in ComicInfo Series
     # rather than supplying separate Series/Number fields. Accept only an
@@ -2205,7 +2262,9 @@ def file_into_series(src,target):
     if local.get('publisher') and comicvine.publisher(local['publisher'])!=comicvine.publisher(pub) and not bundle_import.verified_original_publisher(local,pub,series,num,year):raise ValueError('Embedded publisher does not match')
     embedded_series=re.sub(r'\s*\(of\s+\d{1,4}\)\s*$','',local.get('series') or '',flags=re.I)
     if embedded_series and not filing_series_equivalent(comicvine.clean_series(embedded_series)[0],comicvine.clean_series(series)[0]):
-        if bundle_import.title_key(embedded_series) not in (target.get('verified_bundle_titles') or []) and not issue_labeled_series_match(local,target):raise ValueError('Embedded series does not match')
+        alias=single_alias_target(local,target)
+        alias_exact=bool(alias and (alias['publisher'],alias['series'])==(pub,series))
+        if bundle_import.title_key(embedded_series) not in (target.get('verified_bundle_titles') or []) and not issue_labeled_series_match(local,target) and not alias_exact:raise ValueError('Embedded series does not match')
     base=re.sub(r'\s*\((?:18|19|20)\d{2}(?:\s*[-–]\s*(?:18|19|20)\d{2})?\)\s*$','',series).strip()
     filename=f'{base} Issue {num.zfill(3)} ({year or "Year unknown"}){src.suffix.lower()}'
     if len(filename.encode('utf8'))>240:raise ValueError('Series filename is too long')
@@ -2418,7 +2477,7 @@ def held_bundle_step():
             downloads.retry_filing(job['id'])
             return True
     return False
-SINGLE_FILING_REV=1
+SINGLE_FILING_REV=2
 def held_single_step():
     # Existing successful transfers are eligible for a local retry only when
     # the improved parser can independently verify their exact issue identity.
@@ -2429,7 +2488,7 @@ def held_single_step():
         src=downloads.OUT/job['filename']
         if src.is_symlink() or not src.is_file() or src.resolve().parent!=downloads.OUT.resolve():continue
         st=src.stat();meta=embedded_metadata(str(src),st.st_mtime_ns,st.st_size)
-        if not issue_labeled_series_match(meta,t):continue
+        if not issue_labeled_series_match(meta,t) and not single_alias_target(meta,t):continue
         with downloads.LOCK:
             current=downloads.JOBS.get(job['id'])
             if not current or current.get('status')!='complete' or current.get('filed'):continue
@@ -2642,6 +2701,31 @@ def file_download_result(src,target):
             src.unlink()
         reason=next((i['reason'] for i in result['items'] if i['status'] in ('unmatched','invalid')),'Could not verify issue')
         return {'filed':not held,'filename':name,'location':str(src) if held else None,'error':f'{held} unfiled: {reason}; original bundle retained' if held else None,'bundle_result':{'counts':counts,'items':result['items'][:100],**({'missing_expected':result['missing_expected']} if result.get('missing_expected') else {})},'target':target,'bundle_retry_signature':bundle_retry_signature(plan),'bundle_retry_revision':BUNDLE_FILING_REV,'bundle_retry_at':int(time.time())+300 if held else 0}
+    # Use the same catalog-backed alias rule for incoming singles and
+    # automatic retries. Recording the corrected target happens only after
+    # the normal duplicate-safe transaction has successfully filed the file.
+    if not src.is_symlink() and src.is_file() and src.resolve().parent==downloads.OUT.resolve() and single_alias_catalog(target.get('publisher'),target.get('series'),target.get('number'),target.get('year')):
+        st=src.stat();meta=embedded_metadata(str(src),st.st_mtime_ns,st.st_size)
+        corrected=single_alias_target(meta,target)
+        if corrected:
+            dest=file_into_series(src,corrected)
+            old=(target['publisher'],target['series']);new=(corrected['publisher'],corrected['series'])
+            if old!=new:
+                try:
+                    check=new_series.source_check(*old,target['number']) or {}
+                    page=target.get('release_page') or check.get('page')
+                    regs=source_releases.registrations()
+                    if page and tuple(regs.get(page) or ())==old:
+                        item=source_releases.lookup_item(page)
+                        if item and comicvine.number(item.get('number'))==target['number'] and str(item.get('year'))==str(target['year']) and single_alias_catalog(old[0],item.get('title'),target['number'],target['year']):
+                            source_releases.register(page,*new)
+                            if old not in map(tuple,source_releases.registrations().values()) and not new_series.tracked_entry(*old):
+                                if INDEX_LOCK.acquire(timeout=5):
+                                    try:
+                                        with sqlite3.connect(DB,timeout=5) as c:c.execute('DELETE FROM series_stats WHERE publisher=? AND series=? AND file_count=0 AND NOT EXISTS(SELECT 1 FROM comics WHERE publisher=? AND series=?)',(*old,*old))
+                                    finally:INDEX_LOCK.release()
+                except Exception:logging.warning('Verified single issue filed; placeholder registration cleanup deferred')
+            return dict(filed=True,filename=dest.name,location=str(dest),error=None,target=corrected)
     return file_into_series(src,target)
 
 downloads.FILE_HANDLER=file_download_result
