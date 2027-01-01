@@ -1,7 +1,7 @@
 # Security status
 
-**Checked:** 2026-12-31 (Eastern)
+**Checked:** 2027-01-01 (Eastern)
 
-**Revision reviewed:** `main@922c86670b9dd6d2ccb1bf408778dee981b2c361`
+**Revision reviewed:** `main@5b466e7796dbc0ebc130469fce63a14fb7a4cfc2`
 
-Gitleaks, Semgrep and fresh Trivy source/exact-revision isolated-runtime scans completed; no new actionable application findings confirmed. Two new Alpine SQLite CVEs clear with the [pending runtime package refresh](https://github.com/ItsNoted/ComiCore/pull/1) in a tested isolated image; published tag access, three parsing diagnostics and upstream proxy findings remain gaps. No deployment.
+Gitleaks, Semgrep and fresh Trivy source/exact-revision isolated-runtime scans ran; no new actionable application findings confirmed. Published image access unavailable, three existing parser diagnostics and one rule timeout limit coverage; upstream CVEs and [pending runtime package refresh](https://github.com/ItsNoted/ComiCore/pull/1) remain. No deployment.
