@@ -20,3 +20,16 @@ with sqlite3.connect(source_releases.CHECKS) as c:c.execute("DELETE FROM release
 with sqlite3.connect(server.COVERAGE_DB) as c:c.execute('INSERT OR REPLACE INTO page_lookup_retry VALUES (?,?,?)',('Ignition Press','Fixture Ignition',int(time.time())+3600))
 r=server.series_overview('Ignition Press','Fixture Ignition')['metadata'];assert r.get('metadata_deferred') and not r.get('metadata_refreshing') and r['metadata_retry_at']>time.time(),r
 print('PASS: fresh empty series resolves full issue list; deferred retry is not shown as pending; exact publisher mapping verified.')
+
+# Existing summary cache lacks descriptions. One explicit summary request enriches
+# the known volume without re-fetching the issue list or rendering provider HTML.
+from unittest.mock import patch
+comicvine.cache_put('volume-summary',str(v['id']),v,86400)
+assert not comicvine.volume_synopsis_known(v)
+synopsis=dict(v,description='<p>Fixture synopsis.</p><script>bad()</script>',deck='')
+with patch.object(comicvine,'request',return_value={'results':[synopsis],'number_of_total_results':1}) as request:
+ assert comicvine.refresh_known_volumes([v],require_synopsis=True)==[synopsis]
+ assert request.call_count==1 and 'description' in request.call_args.args[1]['field_list']
+assert comicvine.volume_synopsis(v)=='Fixture synopsis.'
+assert comicvine.volume_synopsis(dict(v,description='  ',deck=''))=='Fixture synopsis.'
+print('PASS: batched series synopsis hydration and safe text rendering.')

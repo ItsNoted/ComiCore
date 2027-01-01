@@ -1,0 +1,6 @@
+.snapshot-catalog .snapshot-hero{background:linear-gradient(120deg,rgba(153,95,12,.18),var(--mantine-color-dark-7) 80%);border-color:rgba(212,147,48,.35)}
+.snapshot-catalog .snapshot-list{background:linear-gradient(125deg,var(--mantine-color-dark-6),var(--mantine-color-dark-8))}
+.snapshot-catalog .snapshot-row{padding:12px 14px}
+.snapshot-catalog .snapshot-row+.snapshot-row{border-top:1px solid rgba(255,255,255,.075)}
+.snapshot-catalog .snapshot-icon{display:grid;place-items:center;flex:0 0 36px;height:36px;border-radius:10px;background:rgba(212,147,48,.12);color:var(--mantine-color-gold-4)}
+.snapshot-catalog input{font-size:16px}

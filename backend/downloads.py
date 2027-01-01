@@ -1,15 +1,35 @@
 """User-initiated HTTPS comic downloads. No scraping, credential use or automatic downloads."""
 import pathlib, urllib.parse, socket, ipaddress, ssl, http.client, time, threading, queue, json, os, uuid, re, shutil, zipfile
 import release_notifications
+import getcomics
+from urllib.error import HTTPError
 BASE=pathlib.Path(__file__).resolve().parent
 DATA=BASE/'data'; OUT=DATA/'downloads'; OUT.mkdir(mode=0o700,parents=True,exist_ok=True)
 HISTORY=DATA/'downloads.json'
+QUEUE_STATE=DATA/'download-queue-state.json'
 BUNDLE_BLOCKLIST=DATA/'bundle-blocklist.json'
 LIMIT=2*1024**3
 QUEUE_CAPACITY=50
+TRANSFER_DELAY_SECONDS=2.0
 ACTIVE=("queued","downloading","filing","paused","pausing")
 class PauseTransfer(Exception):pass
-LOCK=threading.RLock(); Q=queue.Queue()
+LOCK=threading.RLock(); Q=queue.Queue(); QUEUE_GATE=threading.Condition(LOCK)
+QUEUE_PAUSED=False
+if QUEUE_STATE.exists():
+    try:QUEUE_PAUSED=json.loads(QUEUE_STATE.read_text()).get('paused') is True
+    except (OSError,ValueError,AttributeError):QUEUE_PAUSED=True
+def queue_paused():
+    with LOCK:return QUEUE_PAUSED
+def set_queue_paused(paused):
+    if type(paused) is not bool:raise ValueError('Choose Pause or Resume.')
+    global QUEUE_PAUSED
+    with QUEUE_GATE:
+        temp=QUEUE_STATE.with_suffix('.tmp')
+        fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+        with os.fdopen(fd,'w') as f:
+            json.dump({'paused':paused},f);f.flush();os.fsync(f.fileno())
+        os.replace(temp,QUEUE_STATE);QUEUE_PAUSED=paused;QUEUE_GATE.notify_all()
+        return {'paused':QUEUE_PAUSED}
 JOBS={}
 BLOCKED={}
 FILE_HANDLER=None
@@ -98,6 +118,8 @@ if HISTORY.exists():
     try:JOBS=json.loads(HISTORY.read_text())
     except (OSError,ValueError):raise RuntimeError('Download history unreadable')
     for j in JOBS.values():
+        if j['status']=='queued' and j.get('url'):
+            continue  # durable waiting jobs survive restart, including provider cooldown
         if j['status'] in ('queued','downloading','filing'):
             staged=OUT/pathlib.Path(j.get('filename','')).name
             if j['status']=='filing' and (j.get('target') or {}).get('kind')=='bundle' and staged.is_file() and not staged.is_symlink():
@@ -108,8 +130,49 @@ if HISTORY.exists():
         if j['status'] not in ('queued','downloading','paused'):j.pop('url',None)
     persist()
     refresh_bundle_blocks()
+def staged_path(j):
+    """Return only the exact existing, unfiled archive owned by this job."""
+    if j.get('status')!='complete' or j.get('filed') or not (j.get('target') or j.get('error')):return None
+    name=j.get('filename')
+    if not isinstance(name,str) or pathlib.Path(name).name!=name or name.startswith('.') or '/' in name or chr(92) in name:return None
+    p=OUT/name
+    if j.get('location')!=str(p) or p.is_symlink() or not p.is_file() or p.resolve().parent!=OUT.resolve():return None
+    if not isinstance(j.get('received'),int) or j['received']<=0 or p.stat().st_size!=j['received']:return None
+    if any(x is not j and (x.get('location')==str(p) or x.get('filename')==name and x.get('status') in ACTIVE) for x in JOBS.values()):return None
+    return p
+
+def manage_staged(ident,action,confirmed=False):
+    if action not in ('delete','move') or confirmed is not True:raise ValueError('Confirm the staged-file action first.')
+    with LOCK:
+        j=JOBS.get(ident)
+        if not j:raise ValueError('Unknown transfer.')
+        src=staged_path(j)
+        if not src:raise ValueError('This is not an available unfiled staged archive.')
+        st=src.stat()
+        dest=None
+        if action=='move':
+            folder=DATA/'review-downloads'
+            folder.mkdir(mode=0o700,exist_ok=True)
+            if folder.is_symlink() or folder.resolve().parent!=DATA.resolve():raise ValueError('Review folder unavailable.')
+            dest=folder/src.name
+            if dest.exists() or dest.is_symlink():dest=folder/(src.stem+'-'+ident[:8]+src.suffix)
+            os.link(src,dest)
+            if dest.stat().st_ino!=st.st_ino or dest.stat().st_size!=st.st_size:
+                dest.unlink();raise ValueError('Could not verify the moved file.')
+        if src.is_symlink() or src.stat().st_ino!=st.st_ino or src.stat().st_size!=st.st_size:
+            if dest:dest.unlink()
+            raise ValueError('Staged file changed; retry.')
+        try:src.unlink()
+        except OSError:
+            if dest:dest.unlink()
+            raise
+        j.update(status='discarded' if action=='delete' else 'moved',filed=False,location=str(dest) if dest else None,staged_action=action,staged_action_at=time.time(),error='Staged archive deleted by user' if action=='delete' else 'Moved to review folder')
+        persist()
+        return public(j)
+
 def public(j):
     result={k:v for k,v in j.items() if k not in ('url','resume_validator','clear_hidden')}
+    result['staged_file']=bool(staged_path(j))
     t=j.get('target') or {}
     if t.get('kind')=='bundle' and bundle_is_blocked(t.get('release_page')):result['blocklisted']=True
     return result
@@ -117,7 +180,7 @@ def list_jobs():
     with LOCK:return [public(j) for j in sorted(JOBS.values(),key=lambda x:x['created'],reverse=True) if not j.get('clear_hidden')]
 def queue_usage():
     with LOCK:
-        return {'used':sum(j['status'] in ACTIVE for j in JOBS.values()),'capacity':QUEUE_CAPACITY}
+        return {'used':sum(j['status'] in ACTIVE for j in JOBS.values()),'capacity':QUEUE_CAPACITY,'paused':QUEUE_PAUSED}
 def parse(url):
     if not isinstance(url,str) or len(url)>4096 or any(ord(c)<32 for c in url):raise ValueError('Invalid direct URL')
     u=urllib.parse.urlsplit(url)
@@ -228,14 +291,37 @@ def check_file(p,filename):
     elif ext=='.cb7' and not magic.startswith(b'7z\xbc\xaf\x27\x1c'):raise ValueError('File is not a 7z comic')
     elif ext=='.cbt' and magic[257:262]!=b'ustar':raise ValueError('File is not a TAR comic')
     elif ext=='.pdf' and not magic.startswith(b'%PDF-'):raise ValueError('File is not a PDF')
+def gc_transfer(url):
+    return urllib.parse.urlsplit(str(url or '')).hostname in ('getcomics.org','www.getcomics.org')
+def defer_provider_job(j,until):
+    # Keep it queued and preserve the URL. A single worker should not send
+    # another GC request until the shared cooldown has elapsed.
+    j.update(status='queued',error=getcomics.pause_message(),provider_retry_at=until)
+    persist()
+    timer=threading.Timer(max(1,until-time.time()),Q.put,args=(j['id'],))
+    timer.daemon=True;timer.start()
+def wait_for_transfer_slot(j,not_before):
+    # Called with LOCK held. Condition.wait releases it so pause/cancel and
+    # queue reads stay responsive during the inter-transfer gap.
+    while j['status']=='queued':
+        remaining=not_before-time.monotonic()
+        if not QUEUE_PAUSED and remaining<=0:return True
+        QUEUE_GATE.wait(timeout=1 if QUEUE_PAUSED else min(1,remaining))
+    return False
+
 def worker():
+    next_transfer_at=0.0
     while True:
-        ident=Q.get();c=None;part=OUT/('.'+ident+'.part');j=None
+        ident=Q.get();c=None;part=OUT/('.'+ident+'.part');j=None;attempted=False
         try:
             with LOCK:
                 j=JOBS.get(ident)
                 if not j or j['status']!='queued':continue
-                j['status']='downloading';persist()
+                if not wait_for_transfer_slot(j,next_transfer_at):continue
+                pause=getcomics.pause_until() if gc_transfer(j.get('url')) else 0
+                if pause>time.time():
+                    defer_provider_job(j,pause);continue
+                j.pop('provider_retry_at',None);j.update(status='downloading',error=None);persist()
             with LOCK:
                 check_stop(j)
                 url=j['url'];validator=j.get('resume_validator')
@@ -245,6 +331,9 @@ def worker():
             resp=None
             for _ in range(4):
                 with LOCK:check_stop(j)
+                if gc_transfer(url):getcomics.reserve_request(TRANSFER_DELAY_SECONDS)
+                with LOCK:check_stop(j)
+                attempted=True
                 c,resp=connect(url,offset,validator) if offset else connect(url)
                 if resp.status in (301,302,303,307,308):
                     loc=resp.getheader('Location');c.close();c=None
@@ -259,7 +348,18 @@ def worker():
             elif resp.status==200:
                 offset=0;part.unlink(missing_ok=True)
                 length=resp.getheader('Content-Length');total=int(length) if length and length.isdigit() else None
-            else:raise ValueError('Download source returned HTTP '+str(resp.status))
+            else:
+                error=HTTPError(url,resp.status,'Download source unavailable',resp.headers,None)
+                if gc_transfer(j.get('url')) and getcomics.should_pause(error):
+                    getcomics.record_pause(error)
+                    with LOCK:
+                        check_stop(j)
+                        # One naturally scheduled retry after the provider's
+                        # cooldown, never a tight loop or a bypass attempt.
+                        if j.get('provider_retries',0)<1:
+                            j['provider_retries']=j.get('provider_retries',0)+1
+                            defer_provider_job(j,getcomics.pause_until());continue
+                raise ValueError('Download source returned HTTP '+str(resp.status))
             typ=(resp.getheader('Content-Type') or '').lower()
             if 'text/html' in typ or 'application/json' in typ:raise ValueError('Link is a web page, not a direct comic file')
             if total is not None and (total<=0 or total>LIMIT):raise ValueError('File exceeds download size limit')
@@ -306,6 +406,9 @@ def worker():
                         persist()
                 except Exception as e:
                     with LOCK:j.update(status='complete',finished=time.time(),filed=False,error='Downloaded; unfiled: '+(str(e)[:140] if isinstance(e,ValueError) else 'could not verify or index file'),location=str(dest));persist()
+        except getcomics.ProviderPaused:
+            with LOCK:
+                if j and j['status']=='downloading':defer_provider_job(j,getcomics.pause_until())
         except (InterruptedError,PauseTransfer):pass
         except (ValueError,OSError,http.client.HTTPException,ssl.SSLError,zipfile.BadZipFile) as e:
             with LOCK:
@@ -318,6 +421,9 @@ def worker():
                 persist()
         finally:
             if c:c.close()
+            # Pace jobs after an attempted connection, including failures.
+            # Idle time counts toward the gap; never delay the initial job.
+            if attempted:next_transfer_at=time.monotonic()+TRANSFER_DELAY_SECONDS
             with LOCK:
                 if j and j['status']=='pausing':
                     j.update(status='paused',received=part.stat().st_size if part.is_file() else 0);persist()
@@ -373,6 +479,14 @@ def notification_worker():
             pass
         time.sleep(3)
 
-threading.Thread(target=worker,daemon=True).start()
-threading.Thread(target=notification_worker,daemon=True,name='ntfy-auto-download').start()
+_started=False
+def start_workers():
+    global _started
+    with LOCK:
+        if _started:return
+        _started=True
+        for j in sorted(JOBS.values(),key=lambda x:x['created']):
+            if j['status']=='queued' and j.get('url'):Q.put(j['id'])
+        threading.Thread(target=worker,daemon=True).start()
+        threading.Thread(target=notification_worker,daemon=True,name='ntfy-auto-download').start()
 

@@ -44,7 +44,7 @@ for fn in (lambda:server.queue_selected_release(page('denied')),lambda:server.qu
   try:fn();raise AssertionError('blocked transfer accepted')
   except ValueError as e:assert 'blocklisted' in str(e)
 # Backend filtering applies in both feed and search; other listings remain.
-def record(slug):return {'kind':'bundle','page':page(slug),'title':'Fixture #1 – 2 (2000)','year':2000,'number':'','listed':1,'tags':[]}
+def record(slug):return {'kind':'bundle','page':page(slug),'title':'Fixture #1 – 2 (2000)','year':2000,'number':'','listed':int(time.time()),'tags':[]}
 raw={'updated':1,'items':[],'extras':[record('denied'),record('ok')]}
 # Since Discover only surfaces actionable bundles, supply a verified plan for
 # the non-blocked listing so this test isolates the exact blocklist filter.
@@ -57,3 +57,6 @@ print('PASS: 404/410/wrong page, repeated 403; transient, cancelled, held, singl
 # A verified link without an actionable catalog plan stays hidden.
 with patch.object(source_releases,'bundle_status',return_value={page('ok'):'matched'}),patch.object(server,'bundle_download_plan',return_value=None):
  assert server.source_feed(raw)['extras']==[]
+
+assert not source_releases.recent_bundle(dict(record('old'),listed=time.time()-366*86400))
+assert source_releases.recent_bundle(dict(record('recent'),listed=time.time()-364*86400))

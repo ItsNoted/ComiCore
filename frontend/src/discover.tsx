@@ -1,3 +1,4 @@
+import {SnapshotCatalog} from './snapshot-catalog';
 import {compareDiscover,pendingMetadata} from './discover-order.mjs';
 import {groupDiscoverSeries,seriesAddLabel} from './discover-series.mjs';
 import React,{useEffect,useMemo,useState,useRef} from 'react';
@@ -272,5 +273,5 @@ function GetComicsDiscover({goSeries,goRead,intent}){
 
 export function Discover({goSeries,goRead,intent}){
  const enabled=useNzbEnabled(),[source,S]=useState('getcomics');useEffect(()=>{if(intent)S('getcomics')},[intent]);
- return <>{enabled&&<Group justify="flex-end" px="md" pt="sm"><SegmentedControl size="xs" color="orange" value={source} onChange={S} data={[{label:'GetComics',value:'getcomics'},{label:'NZB',value:'nzb'}]}/></Group>}{source==='nzb'&&enabled?<main className="library-shell discover-shell"><Title order={1} className="discover-heading" mb="md">Discover</Title><NzbPanel/></main>:<GetComicsDiscover goSeries={goSeries} goRead={goRead} intent={intent}/>}</>
+ return <><Group justify="flex-end" px="md" pt="sm"><SegmentedControl size="sm" color="orange" value={source} onChange={S} data={[{label:'Releases',value:'getcomics'},{label:'Local catalog',value:'catalog'},...(enabled?[{label:'NZB',value:'nzb'}]:[])]}/></Group>{source==='catalog'?<SnapshotCatalog goSeries={goSeries}/>:source==='nzb'&&enabled?<main className="library-shell discover-shell"><Title order={1} className="discover-heading" mb="md">Discover</Title><NzbPanel/></main>:<GetComicsDiscover goSeries={goSeries} goRead={goRead} intent={intent}/>}</>
 }

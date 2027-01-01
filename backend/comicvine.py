@@ -28,6 +28,15 @@ def background_requests(enabled=True):
     try:yield
     finally:REQUEST_CONTEXT.background=previous
 
+@contextmanager
+def explicit_scan_requests():
+    # A user-initiated library scan shares the existing foreground budget,
+    # including all rate limits, provider pauses and request pacing.
+    previous=getattr(REQUEST_CONTEXT,'background',False)
+    REQUEST_CONTEXT.background=False
+    try:yield
+    finally:REQUEST_CONTEXT.background=previous
+
 def run_background(fn,*args):
     with background_requests():return fn(*args)
 
@@ -55,6 +64,8 @@ def connection():
     c.execute('CREATE TABLE IF NOT EXISTS call_routes (at INTEGER NOT NULL,scope TEXT NOT NULL)')
     c.execute('CREATE TABLE IF NOT EXISTS call_work (at INTEGER NOT NULL,worker TEXT NOT NULL,endpoint TEXT NOT NULL)')
     c.execute('CREATE INDEX IF NOT EXISTS call_work_at ON call_work(at)')
+    c.execute('CREATE TABLE IF NOT EXISTS metadata_batch_events (at INTEGER NOT NULL, kind TEXT NOT NULL, volumes INTEGER NOT NULL, issues INTEGER NOT NULL)')
+    c.execute('CREATE TABLE IF NOT EXISTS known_volume_binding (publisher TEXT NOT NULL, series TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(publisher,series))')
     c.execute('CREATE TABLE IF NOT EXISTS large_scan_scope (vid INTEGER PRIMARY KEY,publisher TEXT NOT NULL)')
     c.execute("CREATE TABLE IF NOT EXISTS large_scan (vid INTEGER PRIMARY KEY,total INTEGER NOT NULL,items TEXT NOT NULL,state TEXT NOT NULL,updated INTEGER NOT NULL,retry_at INTEGER NOT NULL)")
     c.commit()
@@ -174,7 +185,7 @@ def volume_search(title,pub=None,cached_only=False):
             matches=[v for v in values if title_key(v.get('name'))==title_key(title)]
             if matches:return matches
         if cached_only or cache_get('volume-search-negative-v2',key):continue
-        r=request('search',{'resources':'volume','query':alias,'limit':50,'field_list':'id,name,start_year,publisher,count_of_issues,site_detail_url'},publisher_name=pub)
+        r=request('search',{'resources':'volume','query':alias,'limit':50,'field_list':'id,name,start_year,publisher,count_of_issues,site_detail_url,description,deck'},publisher_name=pub)
         matches=[v for v in r.get('results',[]) if isinstance(v,dict) and title_key(v.get('name'))==title_key(title) and isinstance(v.get('id'),int) and isinstance(v.get('publisher'),dict)]
         if matches:
             cache_put('volume-search',key,matches,7*86400)
@@ -183,7 +194,7 @@ def volume_search(title,pub=None,cached_only=False):
     return None if cached_only else []
 def publisher(v):
     n=norm(v)
-    return {'badbugmidnight':'badbugmedia','westernpublishing':'western','antarticpress':'antarcticpress','actionlab':'actionlabcomics','londonnight':'londonnightstudios','aammarkosia':'markosiapublishing','marvelcomics':'marvel','malibugraphics':'malibu','malibucomics':'malibu','dc':'dccomics','imagecomics':'image','darkhorse':'darkhorsecomics','boomstudios':'boomstudios','dynamite':'dynamiteentertainment','madcave':'madcavestudios','idw':'idwpublishing','titan':'titancomics','archie':'archiecomics','boom':'boomstudios'}.get(n,n)
+    return {'badbugmidnight':'badbugmedia','westernpublishing':'western','antarticpress':'antarcticpress','actionlab':'actionlabcomics','londonnight':'londonnightstudios','aammarkosia':'markosiapublishing','marvelcomics':'marvel','malibugraphics':'malibu','malibucomics':'malibu','dc':'dccomics','imagecomics':'image','darkhorse':'darkhorsecomics','boomstudios':'boomstudios','boomentertainment':'boomstudios','boomentertainmentinc':'boomstudios','dynamite':'dynamiteentertainment','madcave':'madcavestudios','idw':'idwpublishing','titan':'titancomics','archie':'archiecomics','boom':'boomstudios'}.get(n,n)
 def clean_series(s):
     s=str(s or '').strip()
     years=re.findall(r'\(((?:18|19|20)\d{2})(?:\s*[-–]\s*(?:18|19|20)\d{2})?\)',s)
@@ -361,6 +372,155 @@ def historical_catalog_ttl(volume,issues):
         dates.extend(found)
     return 30*86400 if max(dates)<datetime.date.today()-datetime.timedelta(days=730) else 86400
 
+def volume_matches_folder(pub,series,v):
+    # Only an exact dated folder can create a persistent inferred binding.
+    # Explicitly registered Comic Vine volume IDs are already authoritative.
+    title,year=clean_series(series)
+    return bool(year and isinstance(v,dict) and type(v.get('id')) is int and v['id']>0 and title_key(v.get('name'))==title_key(title) and publisher((v.get('publisher') or {}).get('name'))==publisher(pub) and str(v.get('start_year'))==str(year))
+
+def remember_bound_volume(pub,series,v):
+    if not volume_matches_folder(pub,series,v):return
+    with connection() as c:
+        c.execute('INSERT OR REPLACE INTO known_volume_binding VALUES (?,?,?)',(pub,series,json.dumps(v,ensure_ascii=False)))
+
+def seed_known_volume_bindings(series_rows):
+    # Reuse existing positive name lookups only when exact publisher, title
+    # and start year identify one ID. Never seed from negative or ambiguous
+    # results, and never overwrite an already persisted binding.
+    with connection() as c:
+        raw=c.execute("SELECT key,value FROM cached WHERE kind='volume-search' AND expires>?",(int(time.time()),)).fetchall()
+        known={(pub,series) for pub,series in c.execute('SELECT publisher,series FROM known_volume_binding')}
+    cached={}
+    for key,value in raw:
+        try:rows=json.loads(value)
+        except (ValueError,TypeError):continue
+        if isinstance(rows,list):cached[key]=rows
+    bindings=[]
+    for pub,series in series_rows:
+        if (pub,series) in known:continue
+        title,year=clean_series(series)
+        if not year:continue
+        candidates={v['id']:v for alias in series_aliases(title) for v in cached.get(norm(alias),[]) if volume_matches_folder(pub,series,v)}
+        if len(candidates)==1:
+            v=next(iter(candidates.values()));bindings.append((pub,series,json.dumps(v,ensure_ascii=False)))
+    with connection() as c:
+        before=c.total_changes
+        c.executemany('INSERT OR IGNORE INTO known_volume_binding VALUES (?,?,?)',bindings)
+        return c.total_changes-before
+
+def record_metadata_batch(kind,volumes,issues=0):
+    if volumes<2:return
+    with connection() as c:
+        c.execute('INSERT INTO metadata_batch_events VALUES (?,?,?,?)',(int(time.time()),kind,volumes,issues))
+        c.execute('DELETE FROM metadata_batch_events WHERE at<?',(int(time.time())-30*86400,))
+
+def bound_volume(pub,series):
+    with connection() as c:
+        row=c.execute('SELECT value FROM known_volume_binding WHERE publisher=? AND series=?',(pub,series)).fetchone()
+    if not row:return None
+    try:v=json.loads(row[0])
+    except (ValueError,TypeError):return None
+    return current_known_volume(v) if volume_matches_folder(pub,series,v) else None
+
+def same_volume_identity(expected,actual):
+    return bool(isinstance(actual,dict) and type(actual.get('id')) is int and actual['id']==expected.get('id') and title_key(actual.get('name'))==title_key(expected.get('name')) and publisher((actual.get('publisher') or {}).get('name'))==publisher((expected.get('publisher') or {}).get('name')) and str(actual.get('start_year'))==str(expected.get('start_year')))
+
+def volume_synopsis_known(v):
+    return isinstance(v,dict) and ('description' in v or 'deck' in v)
+
+def volume_synopsis(v):
+    if not isinstance(v,dict):return ''
+    current=current_known_volume(v)
+    return summary(current.get('description')) or summary(current.get('deck')) or summary(v.get('description')) or summary(v.get('deck'))
+
+def current_known_volume(v):
+    recent=cache_get('volume-summary',str(v['id']))
+    return recent if same_volume_identity(v,recent) else v
+
+def batch_candidate(v):
+    if not isinstance(v,dict) or type(v.get('id')) is not int or not isinstance(v.get('publisher'),dict):return False
+    count=v.get('count_of_issues')
+    return type(count) is int and 0<count<=100 and cache_get('series-issues',str(v['id'])) is None and cache_get('batch-defer',str(v['id'])) is None
+
+def refresh_known_volumes(volumes,require_synopsis=False):
+    # Collect up to 100 identities using /volumes, not title search. Each
+    # response is checked against the already confirmed provider identity.
+    chosen={v['id']:v for v in volumes if isinstance(v,dict) and type(v.get('id')) is int and v['id']>0}
+    if len(chosen)>100:raise ValueError('Volume batch exceeds page size')
+    if not LOCK.acquire(timeout=1):return []
+    try:
+        fresh={vid:cached for vid,v in chosen.items() if same_volume_identity(v,(cached:=cache_get('volume-summary',str(vid)))) and (not require_synopsis or volume_synopsis_known(cached))}
+        missing={vid:v for vid,v in chosen.items() if vid not in fresh}
+        if missing:
+            r=request('volumes',{'filter':'id:'+'|'.join(map(str,missing)),'field_list':'id,name,start_year,publisher,count_of_issues,site_detail_url,description,deck','limit':100})
+            rows=r.get('results')
+            if not isinstance(rows,list) or type(r.get('number_of_total_results')) is not int or r['number_of_total_results']!=len(rows) or len(rows)>len(missing):rows=[]
+            ids=[v.get('id') for v in rows if isinstance(v,dict)]
+            if len(ids)!=len(rows) or any(type(vid) is not int or vid not in missing for vid in ids) or len(set(ids))!=len(ids):rows=[]
+            for v in rows:
+                vid=v['id'];count=v.get('count_of_issues')
+                if same_volume_identity(missing[vid],v) and type(count) is int and count>=0:
+                    cache_put('volume-summary',str(vid),v,86400);fresh[vid]=v
+            for vid in missing.keys()-fresh.keys():cache_put('batch-defer',str(vid),True,3600)
+            record_metadata_batch('volumes',len(missing.keys() & fresh.keys()))
+        return [fresh[vid] for vid in chosen if vid in fresh]
+    finally:LOCK.release()
+
+def known_volume_batches(volumes):
+    batch=[];expected=0;seen=set()
+    for v in volumes:
+        if not batch_candidate(v) or v['id'] in seen:continue
+        vid=v['id'];count=v['count_of_issues'];seen.add(vid)
+        if batch and (len(batch)>=50 or expected+count>100):
+            yield batch
+            batch=[];expected=0
+        batch.append(v);expected+=count
+    if batch:yield batch
+
+def complete_issue_groups(response,ids):
+    items=response.get('results');total=response.get('number_of_total_results')
+    if type(total) is not int or not isinstance(items,list) or total!=len(items) or not 0<=total<=100:return None
+    groups={vid:[] for vid in ids};seen=set()
+    for i in items:
+        if not isinstance(i,dict) or type(i.get('id')) is not int or i['id']<=0 or i['id'] in seen:return None
+        volume=i.get('volume')
+        if not isinstance(volume,dict) or type(volume.get('id')) is not int or volume['id'] not in groups:return None
+        seen.add(i['id']);groups[volume['id']].append(i)
+    return groups
+
+def prefetch_known_volume_batch(volumes):
+    # Use existing cache format and the existing request limiter. Never
+    # mark partial pages as complete or overwrite other verified catalogs.
+    if not LOCK.acquire(timeout=1):return set()
+    try:
+        batch=[v for v in volumes if batch_candidate(v)]
+        if len(batch)<2:return set()
+        expected={v['id']:v for v in batch}
+        if len(batch)>50 or len(expected)!=len(batch) or sum(v['count_of_issues'] for v in batch)>100:raise ValueError('Invalid known-volume batch')
+        response=request('issues',{'filter':'volume:'+'|'.join(map(str,expected)),'field_list':'id,name,issue_number,cover_date,store_date,volume,site_detail_url','limit':100,'offset':0,'sort':'id:asc'})
+        groups=complete_issue_groups(response,expected)
+        complete=set()
+        if groups is not None:
+            for vid,rows in groups.items():
+                if len(rows)!=expected[vid]['count_of_issues']:continue
+                cache_put('series-issues',str(vid),rows,historical_catalog_ttl(expected[vid],rows))
+                complete.add(vid)
+        for vid in expected.keys()-complete:cache_put('batch-defer',str(vid),True,3600)
+        record_metadata_batch('issues',len(complete),sum(len(groups[vid]) for vid in complete))
+        return complete
+    finally:LOCK.release()
+
+def prefetch_known_catalogs(volumes,available):
+    # One summary request then at most one issue page per worker pass.
+    # Recheck the caller's unchanged budget between requests.
+    eligible=[v for batch in known_volume_batches(volumes) if len(batch)>=2 for v in batch]
+    if len(eligible)<2 or not available():return set()
+    fresh=refresh_known_volumes(eligible[:100],require_synopsis=True)
+    if not available():return set()
+    for batch in known_volume_batches(fresh):
+        if len(batch)>=2:return prefetch_known_volume_batch(batch)
+    return set()
+
 def series_gaps(rows,cached_only=False,volume=None):
     if not rows and not volume:return {'state':'unchecked'}
     if not KEY.is_file():return {'state':'unconfigured'}
@@ -369,14 +529,17 @@ def series_gaps(rows,cached_only=False,volume=None):
         return {'state':'unmatched'}
     if not cached_only and not LOCK.acquire(timeout=18):return {'state':'temporary'}
     try:
-        volumes=[volume] if volume else volume_search(s,pub,cached_only)
+        if not volume and rows:volume=bound_volume(rows[0]['publisher'],rows[0]['series'])
+        volumes=[current_known_volume(volume)] if volume else volume_search(s,pub,cached_only)
         if volumes is None:return {'state':'unchecked'}
         candidates=[v for v in volumes if publisher(v['publisher'].get('name'))==pub and (not sy or str(v.get('start_year'))==str(sy))]
         if len(candidates)!=1:
             resolved=resolve_owned_volume(rows,candidates,cached_only) if len(candidates)>1 and not volume else None
             if not resolved:return {'state':'unchecked' if cached_only and candidates else 'unmatched'}
             candidates=[resolved]
-        v=candidates[0];vid=v['id'];issues=cache_get('series-issues',str(vid))
+        v=candidates[0];vid=v['id']
+        if rows and not cached_only:remember_bound_volume(rows[0]['publisher'],rows[0]['series'],v)
+        issues=cache_get('series-issues',str(vid))
         if issues is None and int(v.get('count_of_issues') or 0)>500:
             if cached_only:
                 with connection() as c:scan=c.execute("SELECT total,items,state FROM large_scan WHERE vid=?",(vid,)).fetchone()
@@ -432,11 +595,49 @@ def exact_volume(series,pub):
         matches=[v for v in volumes if publisher(v['publisher'].get('name'))==publisher(pub) and str(v.get('start_year'))==str(year)]
         return matches[0] if len(matches)==1 else None
     finally:LOCK.release()
-def recent_follow_issues(volume,followed_on):
-    # A bounded release window rather than reading the full volume (e.g. 2000 AD).
+def recent_window(followed_on):
     today=datetime.date.today();follow=datetime.date.fromisoformat(followed_on)
     recent=max(follow,today-datetime.timedelta(days=120))
-    earliest=recent-datetime.timedelta(days=45);latest=today+datetime.timedelta(days=120)
+    return recent-datetime.timedelta(days=45),today,today+datetime.timedelta(days=120)
+
+def save_recent_issues(vid,key,items):
+    cache_put('recent-follow-issues',key,items,86400)
+    with connection() as c:
+        old=c.execute("SELECT value,expires FROM cached WHERE kind='series-issues' AND key=? AND expires>?",(str(vid),int(time.time()))).fetchone()
+        if old:
+            combined={i['id']:i for i in json.loads(old[0])};combined.update({i['id']:i for i in items})
+            c.execute("UPDATE cached SET value=? WHERE kind='series-issues' AND key=?",(json.dumps(list(combined.values())),str(vid)))
+
+def prefetch_recent_follow_batch(items):
+    # Only group identical date windows; retain per-series eligibility.
+    groups={}
+    for item in items:
+        v=item['value'].get('volume')
+        if item.get('backfill') or item['value'].get('gcd_id') or not v:continue
+        vid=v.get('id')
+        if type(vid) is not int or vid<=0:continue
+        earliest,today,latest=recent_window(item['followed_on']);key=f'{vid}:{earliest}:{today}'
+        if cache_get('recent-follow-issues',key) is not None or cache_get('recent-batch-defer',key):continue
+        groups.setdefault((earliest,today,latest),{})[vid]=key
+    if not LOCK.acquire(timeout=1):return set()
+    try:
+        for (earliest,today,latest),keys in groups.items():
+            keys={vid:key for vid,key in list(keys.items())[:50] if cache_get('recent-follow-issues',key) is None}
+            if len(keys)<2:continue
+            r=request('issues',{'filter':'volume:'+'|'.join(map(str,keys))+f',cover_date:{earliest}|{latest}','field_list':'id,name,issue_number,cover_date,store_date,volume,site_detail_url','limit':100,'offset':0,'sort':'id:asc'})
+            grouped=complete_issue_groups(r,keys)
+            if grouped is None:
+                for key in keys.values():cache_put('recent-batch-defer',key,True,3600)
+                return set()
+            for vid,rows in grouped.items():save_recent_issues(vid,keys[vid],rows)
+            record_metadata_batch('recent',len(grouped),sum(map(len,grouped.values())))
+            return set(grouped)
+        return set()
+    finally:LOCK.release()
+
+def recent_follow_issues(volume,followed_on):
+    # A bounded release window rather than reading the full volume (e.g. 2000 AD).
+    earliest,today,latest=recent_window(followed_on)
     vid=volume['id'];key=f'{vid}:{earliest}:{today}'
     if not LOCK.acquire(timeout=18):raise Temporary('Comic Vine busy')
     try:
@@ -452,13 +653,7 @@ def recent_follow_issues(volume,followed_on):
             if offset>=total:break
         else:raise Temporary('Recent issue list exceeded limits')
         if len(items)!=total or len({i['id'] for i in items})!=total:raise Temporary('Incomplete recent issue list')
-        cache_put('recent-follow-issues',key,items,86400)
-        # Keep an already checked historical volume current without repeating its pages.
-        with connection() as c:
-            old=c.execute("SELECT value,expires FROM cached WHERE kind='series-issues' AND key=? AND expires>?",(str(vid),int(time.time()))).fetchone()
-            if old:
-                combined={i['id']:i for i in json.loads(old[0])};combined.update({i['id']:i for i in items})
-                c.execute("UPDATE cached SET value=? WHERE kind='series-issues' AND key=?",(json.dumps(list(combined.values())),str(vid)))
+        save_recent_issues(vid,key,items)
         return items
     finally:LOCK.release()
 

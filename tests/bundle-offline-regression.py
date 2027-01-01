@@ -81,9 +81,11 @@ def open_feed(req,timeout=12):
 with patch.object(server.getcomics.OPENER,'open',side_effect=open_feed),patch.object(server.getcomics,'pause_until',return_value=0):
  source_releases.RECENT_BUNDLE_SCAN.write_text(json.dumps({'page':1,'version':5,'goal':500,'next_at':now+7200,'policy':'missing-v1','reason':'supply'}))
  source_releases.recent_bundle_step(available=50);assert not seen
+ source_releases.recent_bundle_step(available=0);assert not seen,'shrinking supply must not bypass cooldown'
+ source_releases.RECENT_BUNDLE_SCAN.write_text(json.dumps({'page':1,'version':5,'goal':500,'next_at':0,'policy':'missing-v1','reason':'supply'}))
  source_releases.recent_bundle_step(available=0);assert len(seen)==1,seen
  source_releases.recent_bundle_step(available=0);assert len(seen)==1,'end of feed cooldown ignored'
 with patch.object(server.getcomics.OPENER,'open',side_effect=forbid),patch.object(server.getcomics,'pause_until',return_value=now+400):
  source_releases.RECENT_BUNDLE_SCAN.write_text(json.dumps({'page':1,'version':5,'goal':500,'next_at':0}))
  source_releases.recent_bundle_step(available=0)
-print('PASS: offline replenishment wakes on missing supply, respects provider pause and bounded feed cooldown.')
+print('PASS: offline replenishment resumes when cooldown expires, respects provider pause and bounded feed cooldown.')

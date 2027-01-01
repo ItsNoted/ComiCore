@@ -260,3 +260,23 @@
  .downloads-submenu .downloads-view-switch{width:100%;display:flex}
  .downloads-submenu .downloads-view-switch .mantine-SegmentedControl-label{font-size:clamp(11px,3.15vw,13px);padding:7px 3px;white-space:nowrap}
 }
+
+/* Match the compact mobile overview layout used in MediaCore. */
+@media (max-width:767px) {
+ .comicore-overview-stat {
+  display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto auto;
+  align-items:center;align-content:start;column-gap:3px;row-gap:4px;padding:9px 8px;
+ }
+ .comicore-overview-stat .comicore-stat-copy { display:contents; }
+ .comicore-overview-stat .comicore-stat-label { grid-column:1;grid-row:1;min-width:0;white-space:nowrap;font-size:clamp(11px,3.25vw,14px);gap:4px; }
+ .comicore-overview-stat .comicore-stat-dot { width:5px;height:5px; }
+ .comicore-overview-stat .comicore-stat-icon { order:0;grid-column:2;grid-row:1;justify-self:end; }
+ .comicore-overview-stat .comicore-stat-icon>svg:first-child { width:23px;height:23px;padding:4px;border-radius:6px; }
+ .comicore-overview-stat .comicore-stat-copy strong { grid-column:1/-1;grid-row:2; }
+ .comicore-overview-stat .comicore-stat-copy small { grid-column:1/-1;grid-row:3;line-height:1.35; }
+}
+@media (max-width:350px) {
+ .comicore-overview-stat {padding-inline:6px;}
+ .comicore-overview-stat .comicore-stat-icon>svg:first-child{width:20px;height:20px;padding:3px;}
+ .comicore-overview-stat .comicore-stat-label{gap:3px;}
+}

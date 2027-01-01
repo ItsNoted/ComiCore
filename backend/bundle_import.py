@@ -70,12 +70,28 @@ def bundle_keys(preferred):
         and comicvine.publisher(preferred.get('publisher'))=='charlton' and title_key(preferred.get('canonical_title'))=='professorcoffin'
         and set(preferred.get('numbers',[]))=={'19','20','21'} and set((preferred.get('issue_segments') or {}).values())=={'gcd:11482'}):
         keys.add(title_key('Prof Coffin'))
+    keys.update(scoped_run_aliases(preferred))
     alias=aliases.get((comicvine.publisher(preferred.get('publisher')),preferred.get('year'),title_key(preferred.get('canonical_title'))))
     if alias and not preferred.get('source_only'):
         nums=preferred.get('numbers') or []
         complete=bool(nums and len(set((preferred.get('issue_segments') or {}).values()))==1 and all((preferred.get('issue_totals') or {}).get(n)==len(nums) for n in nums))
         if complete or comicvine.publisher(preferred.get('publisher')) in ('dccomics','bongo'):keys.add(title_key(alias))
     return keys
+
+def scoped_run_aliases(preferred):
+    # Verified complete volumes whose scans use an established short title.
+    # Do not generalize to arbitrary prefixes, other years or partial runs.
+    scoped_aliases={
+        ('dccomics',2003,'doctorfate','gcd:12448'):'Dr Fate',
+        ('acclaimvaliant',1990,'captainnthegamemaster','gcd:22004'):'Captain N',
+    }
+    numbers=set(preferred.get('numbers') or [])
+    segments=set((preferred.get('issue_segments') or {}).values())
+    if (not preferred.get('source_only') and numbers=={'1','2','3','4','5'} and len(segments)==1
+        and all((preferred.get('issue_totals') or {}).get(n)==5 for n in numbers)):
+        short=scoped_aliases.get((gcd_local.publisher(preferred.get('publisher')),preferred.get('year'),title_key(preferred.get('canonical_title')),next(iter(segments))))
+        if short:return {title_key(short)}
+    return set()
 
 def same_scan_publisher(label,publisher):
     a,b=comicvine.publisher(label),comicvine.publisher(publisher)
@@ -483,6 +499,8 @@ def target_for(meta,name,series_rows,preferred=None,member_path=None):
     # The preflight has verified both the advertised and canonical title.
     # Compare exact aliases only, never arbitrary shared prefixes.
     keys=bundle_keys(preferred) if preferred else set()
+    if preferred and scoped_run_aliases(preferred) and not member_context(member_path,preferred,require_dates=True):
+        keys-=scoped_run_aliases(preferred)
     corrected=catalog_volume_start_label(meta,name,preferred,keys)
     if corrected:return corrected
     def same_title(a,b):
@@ -493,6 +511,17 @@ def target_for(meta,name,series_rows,preferred=None,member_path=None):
         if not total:return True
         total=int(total)
         if total in (len(preferred['numbers']),(preferred.get('issue_totals') or {}).get(n)):return True
+        # A separately numbered issue zero does not count toward a printed
+        # (of N) total. Require the complete 0..N catalog run and dated
+        # archive parent identity, not just a plausible number.
+        nums=set(preferred.get('numbers') or [])
+        if (not preferred.get('source_only') and n in nums and 1<=total<=1000
+            and nums=={str(i) for i in range(total+1)}
+            and len(set((preferred.get('issue_segments') or {}).values()))==1
+            and all((preferred.get('issue_totals') or {}).get(i)==len(nums) for i in nums)
+            and (preferred.get('issue_year_options') or {}).get(n)
+            and member_context(member_path,preferred,require_dates=True)):
+            return True
         if preferred.get('source_only') and preferred.get('source_verified'):
             return max((int(x) for x in preferred['numbers'] if x.isdigit()),default=1)<=total<=9999
         # An ongoing limited series may advertise its intended total, not

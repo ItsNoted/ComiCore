@@ -35,7 +35,7 @@ export function About() {
         <Box>
           <Text fw={600} mb={6}>Credits</Text>
           <Text size="sm" c="dimmed">
-            Primary discovery source: <Anchor href="https://getcomics.org/" target="_blank" rel="noreferrer" c="orange">GetComics</Anchor>. Built with <Anchor href="https://mantine.dev/" target="_blank" rel="noreferrer" c="orange">Mantine</Anchor>. Metadata from <Anchor href="https://comicvine.gamespot.com/" target="_blank" rel="noreferrer" c="orange">Comic Vine</Anchor> and <Anchor href="https://www.comics.org/" target="_blank" rel="noreferrer" c="orange">Grand Comics Database</Anchor> (bundled local index, <Anchor href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer" c="orange">CC BY-SA 4.0</Anchor>).
+            Primary discovery source: <Anchor href="https://getcomics.org/" target="_blank" rel="noreferrer" c="orange">GetComics</Anchor>. Built with <Anchor href="https://mantine.dev/" target="_blank" rel="noreferrer" c="orange">Mantine</Anchor>. Optional metadata from <Anchor href="https://comicvine.gamespot.com/" target="_blank" rel="noreferrer" c="orange">Comic Vine</Anchor> and <Anchor href="https://www.comics.org/" target="_blank" rel="noreferrer" c="orange">Grand Comics Database</Anchor> (CC BY-SA 4.0).
           </Text>
           <Anchor href="https://github.com/ItsNoted/comics" target="_blank" rel="noreferrer" size="sm" c="orange">GitHub repository</Anchor>
         </Box>

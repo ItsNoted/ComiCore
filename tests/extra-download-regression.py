@@ -36,6 +36,7 @@ class Connection:
  def close(self):pass
 by_url={'https://getcomics.org/dls/'+k:v for k,v in fixtures.values()}
 downloads.connect=lambda u,*args:(Connection(),Response(by_url[u]))
+downloads.start_workers()
 listen=server.ThreadingHTTPServer(('127.0.0.1',18872),server.Handler);threading.Thread(target=listen.serve_forever,daemon=True).start()
 base='http://127.0.0.1:18872';client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 def post(path,d):return json.load(client.open(urllib.request.Request(base+path,data=json.dumps(d).encode(),headers={'Origin':base,'Content-Type':'application/json'}),timeout=15))

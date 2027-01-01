@@ -80,7 +80,7 @@ with ExitStack() as stack:
  stack.enter_context(patch.object(server.getcomics,'pause_until',lambda:pause[0]))
  stack.enter_context(patch.object(time,'sleep',lambda v:sleep.append(v)))
  stack.enter_context(patch.object(server,'check_issue_source',lambda *a,**kw:lookups.append(a)))
- assert server._bulk_download_pass() and sleep==[1.5,1.5] and len(lookups)==2
+ assert server._bulk_download_pass() and sleep==[2.5,2.5] and len(lookups)==2
  pause[0]=original_time()+60;lookups.clear();sleep.clear()
  assert not server._bulk_download_pass() and not lookups and not sleep
  pause[0]=0
@@ -88,5 +88,16 @@ with ExitStack() as stack:
   lookups.append(a);pause[0]=original_time()+60
  with patch.object(server,'check_issue_source',trigger_pause):
   server._bulk_download_pass()
- assert len(lookups)==1 and sleep==[1.5] and states[-1][-1]=='pending'
-print('PASS: 1.5-second Check All spacing; provider pause stops further lookups.')
+ assert len(lookups)==1 and sleep==[2.5] and states[-1][-1]=='pending'
+print('PASS: 2.5-second Check All spacing; provider pause stops further lookups.')
+
+# Stop persists independently of the worker, without deleting prepared counts.
+with sqlite3.connect(server.COVERAGE_DB) as c:
+ server.library_scan_schema(c)
+ c.execute("INSERT OR REPLACE INTO library_scan_run VALUES(1,'comicvine',?,NULL,'running')",(now,))
+ c.execute("INSERT OR REPLACE INTO library_scan_items(publisher,series,signature,state,files,identity_checked) VALUES('Synthetic','Fixture (2026)','fixture','catalog',3,1)")
+assert server.library_scan_running()
+stopped=server.stop_library_scan()
+assert stopped['state']=='stopped' and stopped['identity_prepared']==1 and stopped['batch_ready']==1
+assert not server.library_scan_running() and server.library_scan_status()['state']=='stopped'
+print('PASS: scan stop remains durable and preserves prepared requests.')

@@ -10,6 +10,7 @@ def connect():
     c.execute("CREATE TABLE IF NOT EXISTS prefs(kind TEXT PRIMARY KEY, enabled_since INTEGER NOT NULL)")
     c.execute("CREATE TABLE IF NOT EXISTS alerts(id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, listed INTEGER NOT NULL, detected INTEGER NOT NULL, seen INTEGER NOT NULL DEFAULT 0)")
     c.execute("CREATE INDEX IF NOT EXISTS alerts_recent ON alerts(detected DESC)")
+    c.execute("CREATE TABLE IF NOT EXISTS cleared_alerts(id TEXT PRIMARY KEY, cleared INTEGER NOT NULL)")
     c.execute("CREATE TABLE IF NOT EXISTS pending_bundles(id TEXT PRIMARY KEY, page TEXT NOT NULL, title TEXT NOT NULL, listed INTEGER NOT NULL, detected INTEGER NOT NULL)")
     c.execute("CREATE TABLE IF NOT EXISTS ntfy_connection(id INTEGER PRIMARY KEY CHECK(id=1), server TEXT NOT NULL, topic TEXT NOT NULL)")
     return c
@@ -17,8 +18,8 @@ def connect():
 def state():
     with connect() as c:
         enabled={r['kind']:bool(r['enabled_since']) for r in c.execute('SELECT * FROM prefs')}
-        rows=[dict(r) for r in c.execute('SELECT * FROM alerts ORDER BY detected DESC,listed DESC,id LIMIT 100')]
-        unread=c.execute('SELECT count(*) FROM alerts WHERE seen=0').fetchone()[0]
+        rows=[dict(r) for r in c.execute('SELECT * FROM alerts WHERE NOT EXISTS (SELECT 1 FROM cleared_alerts d WHERE d.id=alerts.id) ORDER BY detected DESC,listed DESC,id LIMIT 100')]
+        unread=c.execute('SELECT count(*) FROM alerts WHERE seen=0 AND NOT EXISTS (SELECT 1 FROM cleared_alerts d WHERE d.id=alerts.id)').fetchone()[0]
     return {'issue':enabled.get('issue',False),'bundle':enabled.get('bundle',False),'automatic_download':enabled.get('automatic_download',False),'unread':unread,'items':rows}
 
 def set_preference(kind,enabled,now=None):
@@ -61,6 +62,14 @@ def automatic_download_destination(finished):
     if r and r['enabled_since'] and r['server'] and r['topic'] and finished is not None and finished>=r['enabled_since']:
         return dict(server=r['server'],topic=r['topic'])
     return None
+
+def clear_inbox(now=None):
+    now=int(time.time()) if now is None else now
+    with connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        c.execute('INSERT OR IGNORE INTO cleared_alerts(id,cleared) SELECT id,? FROM alerts',(now,))
+        c.execute('UPDATE alerts SET seen=1 WHERE seen=0')
+    return state()
 
 def mark_read():
     with connect() as c:c.execute('UPDATE alerts SET seen=1 WHERE seen=0')

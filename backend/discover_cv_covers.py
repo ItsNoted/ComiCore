@@ -96,6 +96,7 @@ def source_cover(item):
   if not url:return None
   req=urllib.request.Request(url,headers={'User-Agent':'Comicore/1.0 (library cover metadata)','Accept':'image/*'})
   try:
+   getcomics.reserve_request()
    with getcomics.OPENER.open(req,timeout=12) as r:
     if not safe_source_image(r.geturl()) or not r.headers.get('Content-Type','').startswith('image/'):return None
     data=r.read(8*1024*1024+1)
@@ -122,7 +123,7 @@ def cover_candidates(data,deferred,source_ready):
   return (missing, bundle and i.get('bundle_ready') is not False, not bundle, i.get('listed',0),i['page'])
  return sorted(eligible,key=priority,reverse=True)
 
-def loop(feed,resolve):
+def loop(feed,resolve,source_window=lambda:True):
  # Clear only old negative cover lookups once for this normalization revision.
  # Successful persistent assets and provider-level pause remain untouched.
  with conn() as c:
@@ -136,7 +137,7 @@ def loop(feed,resolve):
    now=int(time.time())
    with comicvine.connection() as c:used=c.execute('SELECT count(*) FROM calls WHERE at>?',(now-3600,)).fetchone()[0]
    cv_ready=comicvine.KEY.is_file() and not comicvine.cache_get('provider','pause') and not comicvine.cache_get('provider','auth-primary') and used<comicvine.BACKGROUND_LIMIT
-   source_ready=getcomics.pause_until()<=time.time()
+   source_ready=source_window() and getcomics.pause_until()<=time.time()
    if not source_ready and not cv_ready:time.sleep(60);continue
    with conn() as c:
     deferred=set()

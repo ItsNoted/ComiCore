@@ -64,11 +64,12 @@ def refresh():
             req=urllib.request.Request(url,headers={'User-Agent':'SillyComicViewer/1.0 (personal library release metadata)','Accept':'application/rss+xml,application/xml'})
             if getcomics.pause_until()>time.time():raise getcomics.SourceError('GetComics requested a pause')
             try:
+                getcomics.reserve_request()
                 with getcomics.OPENER.open(req,timeout=12) as r:
                     if r.url!=url or not any(x in (r.headers.get('Content-Type') or '') for x in ('xml','rss')):raise ValueError('Unexpected feed response')
                     for item in parse(r.read(2_000_001)):merged[item['page']]=item
             except urllib.error.HTTPError as e:
-                if e.code in (429,503):getcomics.record_pause(e)
+                if getcomics.should_pause(e):getcomics.record_pause(e)
                 raise
             count=sum(i['kind']=='issue' for i in merged.values())
             if feed==FEED and n>=2 and count>=100:break
@@ -79,7 +80,7 @@ def refresh():
     with tempfile.NamedTemporaryFile('w',dir=CACHE.parent,delete=False,encoding='utf8') as f:
         json.dump(result,f,ensure_ascii=False);f.flush();os.fsync(f.fileno());name=f.name
     os.replace(name,CACHE)
-    try:release_notifications.observe(d,result,eligible_bundles=[i['page'].rstrip('/') for i in result['extras'] if small_bundle(i)],confirmed_bundles=[p.rstrip('/') for p,v in bundle_status().items() if v=='matched'])
+    try:release_notifications.observe(d,result,eligible_bundles=[i['page'].rstrip('/') for i in result['extras'] if small_bundle(i) and recent_bundle(i,now)],confirmed_bundles=[p.rstrip('/') for p,v in bundle_status().items() if v=='matched'])
     except (OSError,ValueError,sqlite3.Error):logging.exception("Release notification recording deferred")
     return result
 
@@ -256,11 +257,11 @@ def bundle_status():
 def check_bundle(item):
     result=verify_extra(item)
     state=result['state']
-    ttl=86400 if state=='matched' else 6*3600 if state=='unavailable' else 300
+    ttl=86400 if state=='matched' else 6*3600 if state=='unavailable' else 3600
     with check_conn() as c:
         c.execute('CREATE TABLE IF NOT EXISTS bundle_links(page TEXT PRIMARY KEY,state TEXT NOT NULL,expires INTEGER NOT NULL)')
         c.execute('INSERT OR REPLACE INTO bundle_links VALUES (?,?,?)',(item['page'],state,int(time.time())+ttl))
-    if state=='matched' and small_bundle(item):
+    if state=='matched' and small_bundle(item) and recent_bundle(item):
         try:release_notifications.confirm_bundle(item['page'])
         except (OSError,sqlite3.Error):logging.exception('Release notification recording deferred')
     return state
@@ -268,23 +269,28 @@ RECENT_BUNDLE_SCAN=CACHE.parent/'recent-bundle-scan.json'
 RECENT_BUNDLE_DISPLAY=50
 RECENT_BUNDLE_MAX=500
 RECENT_BUNDLE_MAX_PAGES=480
-RECENT_BUNDLE_AGE=540*86400
+RECENT_BUNDLE_AGE=365*86400
 RECENT_BUNDLE_SCAN_VERSION=5
 def small_bundle(item):
     spec=bundle_range(item)
     return bool(item.get('kind')=='bundle' and spec and 2<=len(spec['numbers'])<=30)
+def recent_bundle(item,now=None):
+    now=time.time() if now is None else now
+    listed=item.get('listed',0)
+    return bool(item.get('kind')=='bundle' and isinstance(listed,(int,float)) and not isinstance(listed,bool) and now-RECENT_BUNDLE_AGE<=listed<=now+3600)
+
 def recent_bundle_items():
     # Feed and recent search metadata share exact source identity; only the
     # verified direct-link subset is eligible for the empty-query list.
     state=bundle_status()
     candidates=read().get('extras',[])+[r['item'] for r in read_search().values()]
-    unique={i['page']:i for i in candidates if small_bundle(i) and state.get(i['page'])=='matched' and i.get('listed',0)>time.time()-RECENT_BUNDLE_AGE}
+    unique={i['page']:i for i in candidates if small_bundle(i) and state.get(i['page'])=='matched' and recent_bundle(i)}
     return sorted(unique.values(),key=lambda i:(i['listed'],i['page']),reverse=True)[:RECENT_BUNDLE_MAX]
 def metadata_bundle_items():
-    # Keep aging search hits eligible for metadata enrichment, even if
-    # their original listing falls outside the empty-query trending window.
+    # Only recently posted search hits are eligible for metadata enrichment.
+    # Older cached listings remain available for historical receipts.
     matched=bundle_status();now=time.time()
-    search=[r['item'] for r in read_search().values() if r.get('at',0)>now-86400 and small_bundle(r.get('item',{})) and matched.get(r['item']['page'])=='matched']
+    search=[r['item'] for r in read_search().values() if r.get('at',0)>now-86400 and recent_bundle(r.get('item',{}),now) and small_bundle(r.get('item',{})) and matched.get(r['item']['page'])=='matched']
     search=sorted(search,key=lambda i:(i.get('listed',0),i['page']),reverse=True)[:100]
     out={i['page']:i for i in recent_bundle_items()+search}
     return list(out.values())
@@ -308,7 +314,7 @@ def recent_bundle_step(available=None):
     local_policy=available is not None
     if local_policy and s.get('policy')!='missing-v1' and available<RECENT_BUNDLE_DISPLAY and s.get('next_at',0)>now+3600:
         s['next_at']=now
-    if local_policy and s.get('reason')=='supply' and available<RECENT_BUNDLE_DISPLAY:s['next_at']=now
+    # A shrinking pool (including an age cutoff) must not bypass the existing cooldown.
     if s.get('next_at',0)>now and (local_policy or goal<=s.get('goal',goal)):return
     if (available>=RECENT_BUNDLE_DISPLAY if local_policy else len(recent)>=goal):
         s={'page':max(1,int(s.get('page',1))),'next_at':now+12*3600,'version':RECENT_BUNDLE_SCAN_VERSION,'goal':goal,'reason':'supply'}
@@ -320,16 +326,18 @@ def recent_bundle_step(available=None):
             if getcomics.pause_until()>time.time():return
             req=urllib.request.Request(url,headers={'User-Agent':'SillyComicViewer/1.0 (personal library release metadata)','Accept':'application/rss+xml,application/xml'})
             try:
+                getcomics.reserve_request()
                 with getcomics.OPENER.open(req,timeout=12) as r:
                     if r.url!=url or not any(x in (r.headers.get('Content-Type') or '') for x in ('xml','rss')):raise ValueError('Unexpected RSS response')
                     entries=parse(r.read(2_000_001))
-                candidates=[i for i in entries if small_bundle(i) and i.get('listed',0)>now-RECENT_BUNDLE_AGE]
+                candidates=[i for i in entries if small_bundle(i) and recent_bundle(i,now)]
                 if candidates:remember_search(candidates)
                 end=page>=RECENT_BUNDLE_MAX_PAGES or not entries or (min(i['listed'] for i in entries)<now-RECENT_BUNDLE_AGE)
                 s={'page':1 if end else page+1,'next_at':now+(12*3600 if end else 5)}
+            except getcomics.ProviderPaused:return
             except urllib.error.HTTPError as e:
-                if e.code in (429,503):getcomics.record_pause(e)
-                s={'page':page,'next_at':max(now+300,getcomics.pause_until())}
+                if getcomics.should_pause(e):getcomics.record_pause(e)
+                s={'page':page,'next_at':max(now+(3600 if e.code==403 else 300),getcomics.pause_until())}
             except ET.ParseError:
                 failures=int(s.get('xml_failures',0))+1
                 # Malformed XML is not a rate-limit signal. Record the skipped
@@ -343,7 +351,7 @@ def recent_bundle_step(available=None):
 def pending_bundles():
     seen=bundle_status()
     items=read().get('extras',[])+[r['item'] for r in read_search().values() if r.get('at',0)>time.time()-86400 and r.get('item',{}).get('kind')=='bundle']
-    return [i for i in {r['page']:r for r in items if r.get('kind')=='bundle'}.values() if i['page'] not in seen]
+    return [i for i in {r['page']:r for r in items if recent_bundle(r)}.values() if i['page'] not in seen]
 def checks():
     with check_conn() as c:return {r['page']:dict(r) for r in c.execute('SELECT * FROM checks')}
 def verify(page, include_direct=False):

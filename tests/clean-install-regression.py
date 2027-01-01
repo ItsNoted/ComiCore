@@ -25,6 +25,7 @@ class FakeResponse(io.BytesIO):
 class FakeConnection:
  def close(self):pass
 downloads.connect=lambda u:(FakeConnection(),FakeResponse(payload)) if u=='https://getcomics.org/dls/fixture' else (_ for _ in ()).throw(RuntimeError('Unexpected direct URL'))
+downloads.start_workers()
 listener=server.ThreadingHTTPServer(('127.0.0.1',18872),server.Handler)
 threading.Thread(target=listener.serve_forever,daemon=True).start()
 threading.Thread(target=server.index_loop,daemon=True).start()

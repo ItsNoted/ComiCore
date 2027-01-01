@@ -3,6 +3,8 @@ import re,time,unicodedata,threading,urllib.parse,urllib.request,urllib.error,pa
 from html.parser import HTMLParser
 ORIGIN='https://getcomics.org'
 LOCK=threading.Lock(); CACHE={}
+FETCH_LOCK=threading.Lock(); PAUSE_LOCK=threading.Lock(); NEXT_FETCH_AT=0.0
+FETCH_INTERVAL=2.5
 PAUSE_FILE=pathlib.Path(__file__).resolve().parent/'data'/'getcomics-provider-pause.json'
 def pause_info():
     try:return json.loads(PAUSE_FILE.read_text())
@@ -10,22 +12,29 @@ def pause_info():
 def pause_until():
     try:return float(pause_info().get('until',0))
     except (ValueError,TypeError):return 0
+def should_pause(e):
+    headers=e.headers or {}
+    return e.code in (429,503) or (e.code==403 and (str(headers.get('cf-mitigated','')).lower()=='challenge' or bool(headers.get('Retry-After'))))
+
 def record_pause(e):
-    delay=e.headers.get('Retry-After','') if e.headers else ''
-    provider=True;now=time.time()
-    try:until=now+max(1,int(delay))
-    except ValueError:
-        try:until=email.utils.parsedate_to_datetime(delay).timestamp()
-        except (ValueError,TypeError,OverflowError):until=now+60;provider=False
-    until=max(now+1,until,pause_until())
-    with tempfile.NamedTemporaryFile('w',dir=PAUSE_FILE.parent,delete=False) as f:
-        json.dump({'until':until,'status_code':int(e.code),'recorded_at':now,'provider_retry_after':provider},f);f.flush();os.fsync(f.fileno());name=f.name
-    os.replace(name,PAUSE_FILE)
+    with PAUSE_LOCK:
+        delay=e.headers.get('Retry-After','') if e.headers else ''
+        provider=True;now=time.time()
+        try:until=now+max(1,int(delay))
+        except ValueError:
+            try:until=email.utils.parsedate_to_datetime(delay).timestamp()
+            except (ValueError,TypeError,OverflowError):until=now+900;provider=False
+        until=max(now+1,until,pause_until())
+        with tempfile.NamedTemporaryFile('w',dir=PAUSE_FILE.parent,delete=False) as f:
+            json.dump({'until':until,'status_code':int(e.code),'recorded_at':now,'provider_retry_after':provider},f);f.flush();os.fsync(f.fileno());name=f.name
+        os.replace(name,PAUSE_FILE)
+
 def pause_message():
     d=pause_info();status=d.get('status_code');stamp=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(pause_until()))
     if not status:return 'GetComics returned a temporary error; retry after '+stamp+'.'
     return 'GetComics HTTP '+str(status)+(' · Retry-After until ' if d.get('provider_retry_after') else ' · retry after ')+stamp+'.'
 class SourceError(Exception):pass
+class ProviderPaused(SourceError):pass
 class MissingListing(SourceError):pass
 def safe_page(u):
     p=urllib.parse.urlsplit(u)
@@ -41,10 +50,22 @@ def safe_dl(u):
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*a,**k):raise SourceError('Source redirected unexpectedly')
 OPENER=urllib.request.build_opener(NoRedirect())
+def reserve_request(interval=FETCH_INTERVAL):
+    # All first-party GetComics HTTP starts share this gate. Metadata keeps
+    # its existing spacing; direct transfers keep their two-second gap.
+    # A cooldown that starts while waiting always wins.
+    if pause_until()>time.time():raise ProviderPaused('GetComics requested a pause')
+    global NEXT_FETCH_AT
+    with FETCH_LOCK:
+        delay=NEXT_FETCH_AT-time.monotonic()
+        if delay>0:time.sleep(delay)
+        if pause_until()>time.time():raise ProviderPaused('GetComics requested a pause')
+        NEXT_FETCH_AT=time.monotonic()+interval
+
 def fetch(url):
     p=urllib.parse.urlsplit(url)
     if p.scheme!='https' or p.netloc!='getcomics.org' or not ((p.path=='/' or re.fullmatch(r'/page/[2-9]\d{0,2}/|/page/1\d{1,2}/',p.path)) and len(urllib.parse.parse_qsl(p.query))==1 and p.query.startswith('s=') or safe_page(url)):raise SourceError('Unexpected source URL')
-    if pause_until()>time.time():raise SourceError('GetComics requested a pause')
+    reserve_request()
     req=urllib.request.Request(url,headers={'User-Agent':'SillyComicViewer/1.0 (personal library issue listing lookup)','Accept':'text/html'})
     try:
         with OPENER.open(req,timeout=12) as r:
@@ -53,7 +74,7 @@ def fetch(url):
             if len(body)>1_500_000:raise SourceError('Source page is too large')
             return body.decode('utf-8','replace')
     except urllib.error.HTTPError as e:
-        if e.code in (429,503):record_pause(e)
+        if should_pause(e):record_pause(e)
         if e.code in (404,410):raise MissingListing('Listing not found') from None
         raise SourceError('GetComics unavailable') from None
     except (urllib.error.URLError,TimeoutError,OSError):raise SourceError('GetComics unavailable') from None
