@@ -1,7 +1,7 @@
 # Security status
 
-**Checked:** 2027-01-01 (Eastern)
+**Checked:** 2027-01-02 (Eastern)
 
-**Revision reviewed:** `main@5b466e7796dbc0ebc130469fce63a14fb7a4cfc2`
+**Revision reviewed:** `main@22e8f2d4bae45a756a3af921ffd6c9508e18d746`
 
-Gitleaks, Semgrep and fresh Trivy source/exact-revision isolated-runtime scans ran; no new actionable application findings confirmed. Published image access unavailable, three existing parser diagnostics and one rule timeout limit coverage; upstream CVEs and [pending runtime package refresh](https://github.com/ItsNoted/ComiCore/pull/1) remain. No deployment.
+Gitleaks, Semgrep and fresh Trivy source/exact-head isolated-runtime scans ran; one new static SQL signal uses bound values and fixed clauses, nine regression scripts passed, and no new actionable findings confirmed. Published image unavailable, existing parser diagnostics, one rule timeout and upstream findings including [pending runtime refresh](https://github.com/ItsNoted/ComiCore/pull/1) remain. No deployment.
